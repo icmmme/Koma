@@ -244,7 +244,7 @@ pub(crate) struct DesktopState {
     db_path: PathBuf,
     settings_path: PathBuf,
     pos_path: PathBuf,
-    rules: RulesConfig,
+    pub(crate) rules: RulesConfig,
     settings: Mutex<PrivacySettingsDto>,
     darkroom_until_utc_ms: Arc<AtomicI64>,
     user_wants_visible: Arc<AtomicBool>,
@@ -253,17 +253,19 @@ pub(crate) struct DesktopState {
 }
 
 impl DesktopState {
-    fn lock_storage(&self) -> Result<MutexGuard<'_, Storage>, String> {
+    pub(crate) fn lock_storage(&self) -> Result<MutexGuard<'_, Storage>, String> {
         self.storage
             .lock()
             .map_err(|_| "storage lock unavailable".to_string())
     }
 
-    fn settings_dir(&self) -> &Path {
-        self.settings_path.parent().unwrap_or_else(|| Path::new("."))
+    pub(crate) fn settings_dir(&self) -> &Path {
+        self.settings_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
     }
 
-    fn current_settings(&self) -> PrivacySettingsDto {
+    pub(crate) fn current_settings(&self) -> PrivacySettingsDto {
         self.settings.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
@@ -326,7 +328,7 @@ fn parse_snapshot_date(date: Option<&str>) -> Result<NaiveDate, String> {
     }
 }
 
-fn emit_ledger_updated(app: &AppHandle) {
+pub(crate) fn emit_ledger_updated(app: &AppHandle) {
     let _ = app.emit("ledger-updated", ());
 }
 
@@ -360,6 +362,9 @@ fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapsh
     let corrections = storage
         .list_user_corrections()
         .map_err(|e| format!("list corrections: {e}"))?;
+    let auto_attributions = storage
+        .list_auto_attributions()
+        .map_err(|e| format!("list auto attributions: {e}"))?;
     let outbound_raw = storage
         .query_outbound_logs_between(day_start, day_end)
         .map_err(|e| format!("query outbound logs: {e}"))?;
@@ -381,8 +386,18 @@ fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapsh
         cache: &rule_cache,
         rules: &state.rules,
         corrections: &corrections,
+        auto_attributions: &auto_attributions,
     };
     let final_blocks = inputs.settle(&day);
+    let ai_summary_map: HashMap<&str, (&str, Option<&str>)> = auto_attributions
+        .iter()
+        .map(|a| {
+            (
+                a.block_key.as_str(),
+                (a.plan_id.as_str(), a.summary.as_deref()),
+            )
+        })
+        .collect();
     let plan_name_map: HashMap<&str, &str> = plans_raw
         .iter()
         .map(|p| (p.id.as_str(), p.name.as_str()))
@@ -468,6 +483,20 @@ fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapsh
                 } else {
                     a.plan_id.clone()
                 };
+                let summary = ai_summary_map.get(bb.block_key.as_str()).and_then(
+                    |(ai_plan_id, ai_summary)| {
+                        let is_ai_source = matches!(
+                            a.source,
+                            dg_core::AttributionSource::TextLlm
+                                | dg_core::AttributionSource::VisionLlm
+                        );
+                        if is_ai_source || *ai_plan_id == a.plan_id.as_str() {
+                            (*ai_summary).map(str::to_owned)
+                        } else {
+                            None
+                        }
+                    },
+                );
                 AttributionDto {
                     plan_id: if is_unk {
                         "unidentified".to_string()
@@ -483,7 +512,7 @@ fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapsh
                     source: a.source.as_str().to_string(),
                     confidence: a.confidence,
                     evidence: a.evidence.clone(),
-                    summary: None,
+                    summary,
                 }
             })
             .collect();
@@ -645,7 +674,7 @@ fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapsh
                 keywords: p.keywords,
                 repos: p.repos,
                 domains: p.domains,
-                daily_target_ms: None,
+                daily_target_ms: p.daily_target_ms,
                 today_ms,
                 total_ms,
             }
@@ -866,6 +895,9 @@ fn materialize_and_purge_at_cutoff(
         let corrections = storage
             .list_user_corrections()
             .map_err(|e| format!("list corrections: {e}"))?;
+        let auto_attributions = storage
+            .list_auto_attributions()
+            .map_err(|e| format!("list auto attributions: {e}"))?;
         let core_todos: Vec<Todo> = todos_raw
             .iter()
             .map(|t| Todo {
@@ -882,6 +914,7 @@ fn materialize_and_purge_at_cutoff(
             cache: &rule_cache,
             rules,
             corrections: &corrections,
+            auto_attributions: &auto_attributions,
         };
         let existing_dates: HashSet<String> = storage
             .query_daily_plan_totals_between("0000-01-01", "9999-12-31")
@@ -1122,7 +1155,6 @@ fn add_plan(
     state: State<'_, DesktopState>,
     input: AddPlanInput,
 ) -> Result<AppSnapshotDto, String> {
-    let _ = input.daily_target_ms;
     {
         let storage = state.lock_storage()?;
         let (utc_ms, _) = now_utc_and_mono();
@@ -1134,6 +1166,7 @@ fn add_plan(
             repos: input.repos,
             domains: input.domains,
             archived: false,
+            daily_target_ms: input.daily_target_ms,
         };
         storage
             .upsert_plan(&plan)
@@ -1149,7 +1182,6 @@ fn update_plan(
     state: State<'_, DesktopState>,
     input: UpdatePlanInput,
 ) -> Result<AppSnapshotDto, String> {
-    let _ = input.daily_target_ms;
     let id = input.id.trim().to_string();
     let name = input.name.trim().to_string();
     if id.is_empty() || name.is_empty() {
@@ -1165,6 +1197,7 @@ fn update_plan(
             repos: input.repos,
             domains: input.domains,
             archived: false,
+            daily_target_ms: input.daily_target_ms,
         };
         storage
             .upsert_plan(&plan)
@@ -1341,7 +1374,7 @@ async fn run_ai_classify_now(
     date: Option<String>,
 ) -> Result<AppSnapshotDto, String> {
     let target_date = parse_snapshot_date(date.as_deref())?;
-    let _cfg = ai_worker::build_llm_config(&state.current_settings(), state.settings_dir());
+    let _classified = ai_worker::classify_blocks_for_date(&state, target_date).await?;
     emit_ledger_updated(&app);
     snapshot_for_date(&state, target_date)
 }
@@ -1825,6 +1858,9 @@ pub fn run() {
                     }
                 }
             });
+
+            // Periodic 15-minute background AI classification (no-op in local_only mode).
+            ai_worker::spawn_ai_worker(handle.clone());
 
             // Auto-hide widget during exclusive fullscreen apps/games/presentations
             spawn_fullscreen_watcher(

@@ -1,9 +1,10 @@
 use chrono::{Days, Local, NaiveDate, TimeZone};
 use dg_core::{
-    apply_user_corrections, build_blocks_and_attributions, BlockConfig, BuiltBlock, MonoMs, Plan,
-    RuleCache, RulesConfig, Segment, Todo, UserCorrection, UtcMs,
+    apply_user_corrections, build_blocks_and_attributions, Attribution, AttributionSource,
+    AttributionStatus, BlockConfig, BuiltBlock, MonoMs, Plan, RuleCache, RulesConfig, Segment,
+    Todo, UserCorrection, UtcMs,
 };
-use dg_storage::{DailyPlanTotalRow, Storage};
+use dg_storage::{DailyPlanTotalRow, Storage, StoredAutoAttribution};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn midnight(date: NaiveDate) -> Result<UtcMs, String> {
@@ -86,7 +87,77 @@ pub struct AttributionInputs<'a> {
     pub cache: &'a RuleCache,
     pub rules: &'a RulesConfig,
     pub corrections: &'a [UserCorrection],
+    pub auto_attributions: &'a [StoredAutoAttribution],
 }
+
+fn is_deterministic_plan_match(attr: &Attribution) -> bool {
+    matches!(
+        attr.source,
+        AttributionSource::Rule | AttributionSource::Cache
+    ) && attr.plan_id != "unidentified"
+        && !attr.plan_id.starts_with("category:")
+}
+
+fn apply_auto_attributions(
+    blocks: Vec<BuiltBlock>,
+    auto_attributions: &[StoredAutoAttribution],
+    legacy_keys: &BTreeMap<String, String>,
+) -> Vec<BuiltBlock> {
+    if auto_attributions.is_empty() {
+        return blocks;
+    }
+    let mut by_key: BTreeMap<&str, &StoredAutoAttribution> = BTreeMap::new();
+    for row in auto_attributions {
+        by_key.insert(row.block_key.as_str(), row);
+    }
+
+    blocks
+        .into_iter()
+        .map(|mut bb| {
+            if bb.block.merge_reason == "idle_block" || bb.block.merge_reason == "blacklisted_block"
+            {
+                return bb;
+            }
+            // Priority: user_correction > deterministic rule/cache > persisted AI auto_attribution > lexical BM25
+            if bb
+                .attributions
+                .iter()
+                .any(|a| a.source == AttributionSource::UserCorrection)
+            {
+                return bb;
+            }
+            if bb.attributions.iter().any(is_deterministic_plan_match) {
+                return bb;
+            }
+            let matched = by_key.get(bb.block_key.as_str()).copied().or_else(|| {
+                legacy_keys
+                    .get(&bb.block_key)
+                    .and_then(|old| by_key.get(old.as_str()).copied())
+            });
+            if let Some(ai) = matched {
+                let status = if ai.status.eq_ignore_ascii_case("final") {
+                    AttributionStatus::Final
+                } else {
+                    AttributionStatus::Tentative
+                };
+                let source = match ai.source.as_str() {
+                    "vision_llm" => AttributionSource::VisionLlm,
+                    _ => AttributionSource::TextLlm,
+                };
+                bb.attributions = vec![Attribution {
+                    plan_id: ai.plan_id.clone(),
+                    duration_ms: bb.duration_ms(),
+                    status,
+                    source,
+                    confidence: ai.confidence,
+                    evidence: ai.evidence.clone(),
+                }];
+            }
+            bb
+        })
+        .collect()
+}
+
 impl AttributionInputs<'_> {
     pub fn settle(&self, day: &Day) -> Vec<BuiltBlock> {
         let blocks = build_blocks_and_attributions(
@@ -97,25 +168,27 @@ impl AttributionInputs<'_> {
             self.rules,
             &BlockConfig::default(),
         );
-        if day.legacy_keys.is_empty() {
-            return apply_user_corrections(&blocks, self.corrections);
-        }
-        let mut corrections = self.corrections.to_vec();
-        for (new, old) in &day.legacy_keys {
-            if !self.corrections.iter().any(|c| &c.block_key == new) {
-                corrections.extend(
-                    self.corrections
-                        .iter()
-                        .filter(|c| &c.block_key == old)
-                        .cloned()
-                        .map(|mut c| {
-                            c.block_key = new.clone();
-                            c
-                        }),
-                );
+        let corrected = if day.legacy_keys.is_empty() {
+            apply_user_corrections(&blocks, self.corrections)
+        } else {
+            let mut corrections = self.corrections.to_vec();
+            for (new, old) in &day.legacy_keys {
+                if !self.corrections.iter().any(|c| &c.block_key == new) {
+                    corrections.extend(
+                        self.corrections
+                            .iter()
+                            .filter(|c| &c.block_key == old)
+                            .cloned()
+                            .map(|mut c| {
+                                c.block_key = new.clone();
+                                c
+                            }),
+                    );
+                }
             }
-        }
-        apply_user_corrections(&blocks, &corrections)
+            apply_user_corrections(&blocks, &corrections)
+        };
+        apply_auto_attributions(corrected, self.auto_attributions, &day.legacy_keys)
     }
 }
 
@@ -161,6 +234,7 @@ impl History {
             inputs.cache,
             inputs.corrections,
             inputs.rules,
+            inputs.auto_attributions,
         ))
         .map_err(|e| e.to_string())?;
         let signature = HistorySignature {

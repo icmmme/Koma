@@ -200,11 +200,7 @@ pub fn api_key_file_path(dir: &Path, kind: &str) -> Result<PathBuf, String> {
     }
 }
 
-pub fn save_dpapi_api_key(
-    dir: &Path,
-    kind: &str,
-    api_key: &str,
-) -> Result<(bool, String), String> {
+pub fn save_dpapi_api_key(dir: &Path, kind: &str, api_key: &str) -> Result<(bool, String), String> {
     let path = api_key_file_path(dir, kind)?;
     let trimmed = api_key.trim();
     if trimmed.is_empty() {

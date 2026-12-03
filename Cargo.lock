@@ -963,6 +963,7 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "dg-core",
+ "dg-llm",
  "dg-runtime",
  "dg-storage",
  "dg-win",

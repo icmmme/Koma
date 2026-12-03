@@ -83,6 +83,7 @@ impl Fixture {
                 repos: vec![],
                 domains: vec![],
                 archived: false,
+                daily_target_ms: None,
             })
             .unwrap();
     }
@@ -224,6 +225,7 @@ fn live_state_merges_active_non_idle_and_redacts_blacklisted() -> Result<(), Str
             repos: vec!["alpha-repo".into()],
             domains: vec![],
             archived: false,
+            daily_target_ms: None,
         })
         .map_err(|e| e.to_string())?;
 
@@ -314,6 +316,7 @@ fn retention_purge_materializes_daily_plan_totals_and_preserves_history_and_heat
             repos: vec!["qa-repo".into()],
             domains: vec![],
             archived: false,
+            daily_target_ms: None,
         })
         .map_err(|e| e.to_string())?;
 
@@ -596,5 +599,233 @@ fn deleting_plan_removes_goal_but_preserves_recorded_duration() -> Result<(), St
         after.summary.identified_ms + after.summary.unidentified_ms + after.summary.blacklisted_ms,
         after.summary.total_ms
     );
+    Ok(())
+}
+
+#[test]
+fn default_privacy_settings_are_strictly_local_only() {
+    let f = Fixture::new();
+    let defaults = load_settings_file(&f.state.settings_path);
+    assert_eq!(defaults.outbound_level, "local_only");
+    assert!(defaults.text_model_base_url.is_empty());
+    assert!(defaults.text_model_name.is_empty());
+    assert!(defaults.vision_model_base_url.is_empty());
+    assert!(defaults.vision_model_name.is_empty());
+    assert!(defaults.ai_descriptions_enabled);
+    assert!(!defaults.has_text_api_key);
+    assert!(defaults.text_api_key_hint.is_empty());
+    assert!(!defaults.has_vision_api_key);
+    assert!(defaults.vision_api_key_hint.is_empty());
+}
+
+#[test]
+fn dpapi_api_key_roundtrip_masking_and_no_plaintext_in_settings_json() -> Result<(), String> {
+    let f = Fixture::new();
+    let secret = "sk-live-driftguard-9876";
+
+    update_model_api_key(&f.state, "text", secret)?;
+    let cur = f.state.current_settings();
+    assert!(cur.has_text_api_key);
+    assert_eq!(cur.text_api_key_hint, "****9876");
+    assert!(!cur.has_vision_api_key);
+
+    // Verify DPAPI roundtrip decrypts exact secret and raw file is not plaintext.
+    let decrypted = settings::load_dpapi_api_key(f.state.settings_dir(), "text")?;
+    assert_eq!(decrypted.as_deref(), Some(secret));
+    let raw_cipher = std::fs::read(f.state.settings_dir().join("text_api_key.dpapi"))
+        .map_err(|e| e.to_string())?;
+    assert!(!raw_cipher
+        .windows(secret.len())
+        .any(|w| w == secret.as_bytes()));
+
+    // Save settings.json and verify plaintext secret never leaks into it.
+    update_privacy_settings(
+        &f.state,
+        PrivacySettingsPatch {
+            outbound_level: Some("text_only".into()),
+            ..Default::default()
+        },
+    )?;
+    let settings_raw =
+        std::fs::read_to_string(&f.state.settings_path).map_err(|e| e.to_string())?;
+    assert!(!settings_raw.contains(secret));
+    assert!(!settings_raw.contains("9876"));
+
+    // Reloading settings file restores DPAPI key status & hint.
+    let reloaded = load_settings_file(&f.state.settings_path);
+    assert!(reloaded.has_text_api_key);
+    assert_eq!(reloaded.text_api_key_hint, "****9876");
+
+    // Clearing key removes secret file and resets status.
+    update_model_api_key(&f.state, "text", "   ")?;
+    assert!(!f.state.current_settings().has_text_api_key);
+    assert!(f.state.current_settings().text_api_key_hint.is_empty());
+    assert_eq!(
+        settings::load_dpapi_api_key(f.state.settings_dir(), "text")?,
+        None
+    );
+
+    Ok(())
+}
+
+#[test]
+fn historical_snapshot_and_export_day_ledger_match_ui_totals() -> Result<(), String> {
+    let f = Fixture::new();
+    f.plan("Backend");
+
+    // Yesterday: 30m assigned to Backend
+    let yesterday_key = f.segment(-120, -90, "api work", false);
+    f.correct(&[yesterday_key], "Backend", 1);
+
+    // Today: 15m assigned to Backend
+    let today_key = f.segment(10, 25, "today task", false);
+    f.correct(&[today_key], "Backend", 2);
+
+    let yesterday_date = f
+        .date
+        .checked_sub_days(Days::new(1))
+        .ok_or_else(|| "invalid yesterday date".to_string())?;
+    let parsed = parse_snapshot_date(Some(&yesterday_date.format("%Y-%m-%d").to_string()))?;
+    assert_eq!(parsed, yesterday_date);
+
+    let hist_snap = snapshot_for_date(&f.state, parsed)?;
+    assert_eq!(
+        hist_snap.summary.date,
+        yesterday_date.format("%Y-%m-%d").to_string()
+    );
+    assert_eq!(hist_snap.summary.total_ms, 30 * MIN);
+    assert_eq!(hist_snap.summary.identified_ms, 30 * MIN);
+
+    let csv = export::export_snapshot(&hist_snap, "csv")?;
+    let csv_lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(csv_lines.len(), 2);
+    assert!(csv_lines[0].starts_with("date,start_time,end_time,duration_ms"));
+    assert!(csv_lines[1].contains("Backend"));
+    assert!(csv_lines[1].contains(&(30 * MIN).to_string()));
+
+    let md = export::export_snapshot(&hist_snap, "markdown")?;
+    assert!(md.contains(&hist_snap.summary.date));
+    assert!(md.contains("30m"));
+    assert!(md.contains("Backend"));
+
+    assert!(export::export_snapshot(&hist_snap, "xml").is_err());
+    Ok(())
+}
+
+#[test]
+fn plan_daily_target_ms_persists_in_snapshot() -> Result<(), String> {
+    let f = Fixture::new();
+    {
+        let storage = f.state.lock_storage()?;
+        storage
+            .upsert_plan(&Plan {
+                id: "plan_target".into(),
+                name: "Deep Work".into(),
+                description: "Focused coding".into(),
+                keywords: vec![],
+                repos: vec![],
+                domains: vec![],
+                archived: false,
+                daily_target_ms: Some(120 * MIN),
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    let snap = f.snapshot();
+    let plan = snap
+        .plans
+        .iter()
+        .find(|p| p.id == "plan_target")
+        .ok_or_else(|| "missing plan_target".to_string())?;
+    assert_eq!(plan.daily_target_ms, Some(120 * MIN));
+    Ok(())
+}
+
+#[test]
+fn auto_attribution_priority_and_summary_merge_respects_user_and_rules() -> Result<(), String> {
+    let f = Fixture::new();
+    {
+        let storage = f.state.lock_storage()?;
+        storage
+            .upsert_plan(&Plan {
+                id: "plan_ai".into(),
+                name: "AI Goal".into(),
+                description: String::new(),
+                keywords: vec![],
+                repos: vec!["det-repo".into()],
+                domains: vec![],
+                archived: false,
+                daily_target_ms: None,
+            })
+            .map_err(|e| e.to_string())?;
+        storage
+            .upsert_plan(&Plan {
+                id: "plan_user".into(),
+                name: "User Goal".into(),
+                description: String::new(),
+                keywords: vec![],
+                repos: vec![],
+                domains: vec![],
+                archived: false,
+                daily_target_ms: None,
+            })
+            .map_err(|e| e.to_string())?;
+    }
+
+    // Block 1: unidentified locally -> AI auto_attribution should win and attach summary
+    let b1 = f.segment(10, 25, "ambiguous notes", false);
+    // Block 2: user corrected -> user_correction must win over AI auto_attribution
+    let b2 = f.segment(40, 55, "user corrected notes", false);
+    f.correct(std::slice::from_ref(&b2), "plan_user", 10);
+
+    {
+        let mut storage = f.state.lock_storage()?;
+        storage
+            .upsert_auto_attribution(&dg_storage::StoredAutoAttribution {
+                block_key: b1.clone(),
+                plan_id: "plan_ai".into(),
+                duration_ms: 15 * MIN,
+                status: "final".into(),
+                source: "text_llm".into(),
+                confidence: 0.91,
+                evidence: "LLM matched project notes".into(),
+                summary: Some("整理 AI Goal 需求文档".into()),
+            })
+            .map_err(|e| e.to_string())?;
+        storage
+            .upsert_auto_attribution(&dg_storage::StoredAutoAttribution {
+                block_key: b2.clone(),
+                plan_id: "plan_ai".into(),
+                duration_ms: 15 * MIN,
+                status: "final".into(),
+                source: "text_llm".into(),
+                confidence: 0.95,
+                evidence: "LLM guess".into(),
+                summary: Some("不应该覆盖用户修正".into()),
+            })
+            .map_err(|e| e.to_string())?;
+    }
+
+    let snap = f.snapshot();
+    let blk1 = snap
+        .blocks
+        .iter()
+        .find(|b| b.block_key == b1)
+        .ok_or_else(|| "missing b1".to_string())?;
+    assert_eq!(blk1.attributions[0].plan_id, "plan_ai");
+    assert_eq!(blk1.attributions[0].source, "text_llm");
+    assert_eq!(
+        blk1.attributions[0].summary.as_deref(),
+        Some("整理 AI Goal 需求文档")
+    );
+
+    let blk2 = snap
+        .blocks
+        .iter()
+        .find(|b| b.block_key == b2)
+        .ok_or_else(|| "missing b2".to_string())?;
+    assert_eq!(blk2.attributions[0].plan_id, "plan_user");
+    assert_eq!(blk2.attributions[0].source, "user_correction");
+    assert_eq!(blk2.attributions[0].summary, None);
+
     Ok(())
 }
