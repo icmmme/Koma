@@ -34,6 +34,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0004_daily_plan_totals",
         include_str!("../../../migrations/0004_daily_plan_totals.sql"),
     ),
+    (
+        "0005_plan_target_and_ai_summary",
+        include_str!("../../../migrations/0005_plan_target_and_ai_summary.sql"),
+    ),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +77,18 @@ pub struct DailyPlanTotalRow {
     pub date_iso: String,
     pub plan_id: String,
     pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredAutoAttribution {
+    pub block_key: String,
+    pub plan_id: String,
+    pub duration_ms: u64,
+    pub status: String,
+    pub source: String,
+    pub confidence: f32,
+    pub evidence: String,
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -496,16 +512,25 @@ impl Storage {
         let keywords_json = serde_json::to_string(&plan.keywords)?;
         let repos_json = serde_json::to_string(&plan.repos)?;
         let domains_json = serde_json::to_string(&plan.domains)?;
+        let daily_target_ms = plan
+            .daily_target_ms
+            .map(|ms| {
+                i64::try_from(ms).map_err(|_| {
+                    StorageError::InvalidData(format!("plan daily_target_ms overflow: {ms}"))
+                })
+            })
+            .transpose()?;
         self.conn.execute(
-            "INSERT INTO plan (id, name, description, keywords_json, repos_json, domains_json, archived)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO plan (id, name, description, keywords_json, repos_json, domains_json, archived, daily_target_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
                 keywords_json = excluded.keywords_json,
                 repos_json = excluded.repos_json,
                 domains_json = excluded.domains_json,
-                archived = excluded.archived",
+                archived = excluded.archived,
+                daily_target_ms = excluded.daily_target_ms",
             params![
                 plan.id,
                 plan.name,
@@ -514,6 +539,7 @@ impl Storage {
                 repos_json,
                 domains_json,
                 i32::from(plan.archived),
+                daily_target_ms,
             ],
         )?;
         Ok(())
@@ -521,9 +547,9 @@ impl Storage {
 
     pub fn list_plans(&self, include_archived: bool) -> Result<Vec<Plan>, StorageError> {
         let sql = if include_archived {
-            "SELECT id, name, description, keywords_json, repos_json, domains_json, archived FROM plan ORDER BY name ASC"
+            "SELECT id, name, description, keywords_json, repos_json, domains_json, archived, daily_target_ms FROM plan ORDER BY name ASC"
         } else {
-            "SELECT id, name, description, keywords_json, repos_json, domains_json, archived FROM plan WHERE archived = 0 ORDER BY name ASC"
+            "SELECT id, name, description, keywords_json, repos_json, domains_json, archived, daily_target_ms FROM plan WHERE archived = 0 ORDER BY name ASC"
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], |row| {
@@ -534,6 +560,7 @@ impl Storage {
             let repos_json: String = row.get(4)?;
             let domains_json: String = row.get(5)?;
             let archived: i32 = row.get(6)?;
+            let daily_target_ms: Option<i64> = row.get(7)?;
             Ok((
                 id,
                 name,
@@ -542,12 +569,31 @@ impl Storage {
                 repos_json,
                 domains_json,
                 archived,
+                daily_target_ms,
             ))
         })?;
 
         let mut out = Vec::new();
         for row in rows {
-            let (id, name, description, keywords_json, repos_json, domains_json, archived) = row?;
+            let (
+                id,
+                name,
+                description,
+                keywords_json,
+                repos_json,
+                domains_json,
+                archived,
+                daily_target_ms_raw,
+            ) = row?;
+            let daily_target_ms = daily_target_ms_raw
+                .map(|ms| {
+                    u64::try_from(ms).map_err(|_| {
+                        StorageError::InvalidData(format!(
+                            "negative daily_target_ms '{ms}' in plan"
+                        ))
+                    })
+                })
+                .transpose()?;
             out.push(Plan {
                 id,
                 name,
@@ -556,6 +602,98 @@ impl Storage {
                 repos: serde_json::from_str(&repos_json)?,
                 domains: serde_json::from_str(&domains_json)?,
                 archived: archived != 0,
+                daily_target_ms,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_auto_attribution(
+        &mut self,
+        row: &StoredAutoAttribution,
+    ) -> Result<(), StorageError> {
+        let duration_ms = i64::try_from(row.duration_ms).map_err(|_| {
+            StorageError::InvalidData(format!(
+                "auto_attribution duration_ms overflow: {}",
+                row.duration_ms
+            ))
+        })?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM auto_attribution WHERE block_key = ?1",
+            params![row.block_key],
+        )?;
+        tx.execute(
+            "INSERT INTO auto_attribution (
+                block_key, plan_id, duration_ms, status, source, confidence, evidence, summary
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                row.block_key,
+                row.plan_id,
+                duration_ms,
+                row.status,
+                row.source,
+                f64::from(row.confidence),
+                row.evidence,
+                row.summary.as_deref(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_auto_attributions(&self) -> Result<Vec<StoredAutoAttribution>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT block_key, plan_id, duration_ms, status, source, confidence, evidence, summary
+             FROM auto_attribution
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let block_key: String = row.get(0)?;
+            let plan_id: String = row.get(1)?;
+            let duration_raw: i64 = row.get(2)?;
+            let status: String = row.get(3)?;
+            let source: String = row.get(4)?;
+            let confidence_raw: f64 = row.get(5)?;
+            let evidence: String = row.get(6)?;
+            let summary: Option<String> = row.get(7)?;
+            Ok((
+                block_key,
+                plan_id,
+                duration_raw,
+                status,
+                source,
+                confidence_raw,
+                evidence,
+                summary,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                block_key,
+                plan_id,
+                duration_raw,
+                status,
+                source,
+                confidence_raw,
+                evidence,
+                summary,
+            ) = row?;
+            let duration_ms = u64::try_from(duration_raw).map_err(|_| {
+                StorageError::InvalidData(format!(
+                    "negative duration_ms '{duration_raw}' in auto_attribution"
+                ))
+            })?;
+            out.push(StoredAutoAttribution {
+                block_key,
+                plan_id,
+                duration_ms,
+                status,
+                source,
+                confidence: confidence_raw as f32,
+                evidence,
+                summary,
             });
         }
         Ok(out)
@@ -1051,6 +1189,7 @@ mod tests {
                 repos: vec!["Timanage".to_string()],
                 domains: vec![],
                 archived: false,
+                daily_target_ms: None,
             })
             .unwrap();
         storage
@@ -1062,6 +1201,7 @@ mod tests {
                 repos: vec![],
                 domains: vec!["leetcode.cn".to_string()],
                 archived: false,
+                daily_target_ms: None,
             })
             .unwrap();
 
@@ -1642,6 +1782,7 @@ mod tests {
             repos: vec![],
             domains: vec![],
             archived: false,
+            daily_target_ms: None,
         })?;
         storage.upsert_plan(&Plan {
             id: "plan_b".to_string(),
@@ -1651,6 +1792,7 @@ mod tests {
             repos: vec![],
             domains: vec![],
             archived: false,
+            daily_target_ms: None,
         })?;
         storage.upsert_rule_cache(&RuleCacheEntry {
             feature_key: "repo:a".to_string(),
@@ -1701,6 +1843,167 @@ mod tests {
                 .query_segments_between(UtcMs(0), UtcMs(100_000))?
                 .len(),
             1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_existing_v4_database_preserving_data() -> Result<(), StorageError> {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dg_storage_v4_upgrade_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&temp_dir)?;
+        let db_path = temp_dir.join("legacy_v4.db");
+
+        {
+            let conn = Connection::open(&db_path)?;
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at_ms INTEGER NOT NULL
+                );",
+            )?;
+            for &(version, sql) in &MIGRATIONS[..4] {
+                conn.execute_batch(sql)?;
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, 1000)",
+                    params![version],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO plan (id, name, description, keywords_json, repos_json, domains_json, archived)
+                 VALUES ('prod', '个人产品', 'DriftGuard', '[]', '[]', '[]', 0)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO auto_attribution (block_key, plan_id, duration_ms, status, source, confidence, evidence)
+                 VALUES ('blk_legacy', 'prod', 300000, 'final', 'rule', 0.95, 'workspace:Timanage')",
+                [],
+            )?;
+        }
+
+        let mut storage = Storage::open(&db_path)?;
+        let applied_count: i64 = storage.conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = '0005_plan_target_and_ai_summary'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(applied_count, 1);
+
+        let plans = storage.list_plans(true)?;
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].id, "prod");
+        assert_eq!(plans[0].daily_target_ms, None);
+
+        let attrs = storage.list_auto_attributions()?;
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(attrs[0].block_key, "blk_legacy");
+        assert_eq!(attrs[0].summary, None);
+
+        storage.upsert_auto_attribution(&StoredAutoAttribution {
+            block_key: "blk_legacy".to_string(),
+            plan_id: "prod".to_string(),
+            duration_ms: 300_000,
+            status: "final".to_string(),
+            source: "text_llm".to_string(),
+            confidence: 0.92,
+            evidence: "llm".to_string(),
+            summary: Some("完成 0005 迁移测试".to_string()),
+        })?;
+        let updated_attrs = storage.list_auto_attributions()?;
+        assert_eq!(updated_attrs.len(), 1);
+        assert_eq!(
+            updated_attrs[0].summary.as_deref(),
+            Some("完成 0005 迁移测试")
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn plan_daily_target_ms_roundtrip() -> Result<(), StorageError> {
+        let storage = Storage::open_in_memory()?;
+        let mut plan = Plan {
+            id: "prod".to_string(),
+            name: "个人产品".to_string(),
+            description: "DriftGuard".to_string(),
+            keywords: vec!["rust".to_string()],
+            repos: vec!["Timanage".to_string()],
+            domains: vec![],
+            archived: false,
+            daily_target_ms: Some(7_200_000),
+        };
+        storage.upsert_plan(&plan)?;
+        let plans = storage.list_plans(false)?;
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].daily_target_ms, Some(7_200_000));
+
+        plan.daily_target_ms = None;
+        storage.upsert_plan(&plan)?;
+        let plans = storage.list_plans(false)?;
+        assert_eq!(plans[0].daily_target_ms, None);
+
+        plan.daily_target_ms = Some(u64::MAX);
+        assert!(matches!(
+            storage.upsert_plan(&plan),
+            Err(StorageError::InvalidData(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn auto_attribution_upsert_replaces_existing_and_lists_summary() -> Result<(), StorageError> {
+        let mut storage = Storage::open_in_memory()?;
+        storage.upsert_auto_attribution(&StoredAutoAttribution {
+            block_key: "blk_1".to_string(),
+            plan_id: "prod".to_string(),
+            duration_ms: 600_000,
+            status: "tentative".to_string(),
+            source: "text_llm".to_string(),
+            confidence: 0.86,
+            evidence: "code.exe".to_string(),
+            summary: Some("编写存储层持久化逻辑".to_string()),
+        })?;
+        storage.upsert_auto_attribution(&StoredAutoAttribution {
+            block_key: "blk_2".to_string(),
+            plan_id: "interview".to_string(),
+            duration_ms: 900_000,
+            status: "final".to_string(),
+            source: "rule".to_string(),
+            confidence: 0.99,
+            evidence: "leetcode.cn".to_string(),
+            summary: None,
+        })?;
+
+        // Replace blk_1 with a new row and verify no duplicate remains.
+        storage.upsert_auto_attribution(&StoredAutoAttribution {
+            block_key: "blk_1".to_string(),
+            plan_id: "prod".to_string(),
+            duration_ms: 660_000,
+            status: "final".to_string(),
+            source: "text_llm".to_string(),
+            confidence: 0.94,
+            evidence: "code.exe + docs.rs".to_string(),
+            summary: Some("完善 auto_attribution 读写接口与单测".to_string()),
+        })?;
+
+        let rows = storage.list_auto_attributions()?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].block_key, "blk_2");
+        assert_eq!(rows[0].summary, None);
+        assert_eq!(rows[1].block_key, "blk_1");
+        assert_eq!(rows[1].duration_ms, 660_000);
+        assert_eq!(rows[1].status, "final");
+        assert!((rows[1].confidence - 0.94).abs() < 1e-4);
+        assert_eq!(
+            rows[1].summary.as_deref(),
+            Some("完善 auto_attribution 读写接口与单测")
         );
         Ok(())
     }

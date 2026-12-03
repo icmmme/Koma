@@ -50,6 +50,8 @@ pub struct BlockClassification {
     pub confidence: f32,
     pub reason: String,
     pub suggested_cache_key: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +240,10 @@ pub fn parse_classification_json(raw: &str) -> Result<BlockClassification, LlmEr
     let mut parsed: BlockClassification = serde_json::from_str(json_slice)
         .map_err(|e| LlmError::InvalidModelOutput(format!("classification JSON: {e}")))?;
     parsed.confidence = parsed.confidence.clamp(0.0, 1.0);
+    parsed.summary = parsed
+        .summary
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     Ok(parsed)
 }
 
@@ -284,5 +290,18 @@ mod tests {
             parsed.suggested_cache_key.as_deref(),
             Some("domain_path:docs.rs/rusqlite")
         );
+        assert_eq!(parsed.summary, None);
+
+        let with_summary = r#"{"plan_id":"prod","confidence":0.88,"reason":"Timanage repo","suggested_cache_key":null,"summary":"编写 SQLite 迁移脚本与单元测试"}"#;
+        let parsed_with_summary = parse_classification_json(with_summary).unwrap();
+        assert_eq!(parsed_with_summary.plan_id, "prod");
+        assert_eq!(
+            parsed_with_summary.summary.as_deref(),
+            Some("编写 SQLite 迁移脚本与单元测试")
+        );
+
+        let blank_summary = r#"{"plan_id":"other","confidence":0.5,"reason":"browsing","suggested_cache_key":null,"summary":"   "}"#;
+        let parsed_blank = parse_classification_json(blank_summary).unwrap();
+        assert_eq!(parsed_blank.summary, None);
     }
 }

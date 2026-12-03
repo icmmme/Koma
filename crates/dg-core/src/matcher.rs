@@ -379,6 +379,7 @@ mod tests {
                 repos: vec!["Timanage".to_string()],
                 domains: vec![],
                 archived: false,
+                daily_target_ms: None,
             },
             Plan {
                 id: "p_interview".to_string(),
@@ -392,6 +393,7 @@ mod tests {
                 repos: vec![],
                 domains: vec![],
                 archived: false,
+                daily_target_ms: None,
             },
         ];
         let cache = RuleCache::new();

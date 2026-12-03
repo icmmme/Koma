@@ -26,6 +26,8 @@ pub struct Plan {
     pub repos: Vec<String>,
     pub domains: Vec<String>,
     pub archived: bool,
+    #[serde(default)]
+    pub daily_target_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

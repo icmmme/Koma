@@ -298,6 +298,7 @@ fn cmd_plan(action: PlanCommands) -> Result<()> {
                 repos,
                 domains,
                 archived: false,
+                daily_target_ms: None,
             };
             storage.upsert_plan(&plan)?;
             print_plan_added(&plan);

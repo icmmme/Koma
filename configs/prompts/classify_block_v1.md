@@ -6,13 +6,15 @@
 1. 只能从给定的 `plans` 列表中选择一个 `plan_id`；如果不属于任何长期计划，填 `"other"`；如果信息不足以判断，填 `"unidentified"`。
 2. 给出 `0.0` 到 `1.0` 之间的 `confidence`。
 3. 仅当你非常确定某个细粒度特征键（例如 `workspace:xxx` 或具体的 `domain_path:host/a/b`，绝不能是 `chatgpt.com`、`google.com`、`github.com` 等通用站点）可复用时，才填写 `suggested_cache_key`，否则设为 `null`。
-4. 严格只输出一个 JSON 对象，不要附加额外解释：
+4. 用一句简练的中文填写 `summary`，概括用户在这段时间里实际做了什么具体事情（可选字段，信息不足时可设为 `null` 或省略）。
+5. 严格只输出一个 JSON 对象，不要附加额外解释：
 
 ```json
 {
   "plan_id": "string",
   "confidence": 0.0,
   "reason": "一句简短依据",
-  "suggested_cache_key": null
+  "suggested_cache_key": null,
+  "summary": "一句简练中文概括用户实际做了什么（可选）"
 }
 ```
