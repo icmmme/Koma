@@ -1,6 +1,6 @@
 # Koma 前端设计与 IPC 契约（原 DriftGuard）
 
-本文档已按当前 **Koma v0.1.1 + V4 桌面端界面** 对齐更新，记录窗口生命周期、V4 界面视觉/交互规范以及 `src-tauri/src/lib.rs` 实际注册的前后端契约。
+本文档已按当前 **Koma v0.2.0 + V4 桌面端界面** 对齐更新，记录窗口生命周期、V4 界面视觉/交互规范、Tauri 事件推送以及 `src-tauri/src/lib.rs` 实际注册的前后端契约。
 
 ---
 
@@ -18,7 +18,7 @@
 | 窗口 | 生命周期 | 尺寸与形态 | 职责 |
 | --- | --- | --- | --- |
 | **常驻浮窗** (`widget`, `index.html?window=widget`) | 随应用常驻，始终置顶，全屏应用自动隐身 | 无边框透明窗口；默认 `top_island`（`360×124px` 预留展开空间）或 `free` 桌面摆件，全表面可拖拽持久化坐标 | 渲染纯观测浮窗 `KomaGlanceWidget`，呈现当前归属/临时「仅计时」倒计时、今日总览与双击打开主面板 |
-| **主面板** (`main`, `index.html?window=main`) | 按需创建，关闭/隐藏释放占用 | **无边框窗口**（`decorations(false)`，默认 `1140×760px`，最小 `840×580px`），自带 `.koma-titlebar` 拖拽与最小化/最大化/关闭 | 承载 Koma V4 主面板全部视图（`今天`、`计划与规则`、`外发与隐私`） |
+| **主面板** (`main`, `index.html?window=main`) | 按需创建，关闭/隐藏释放占用 | **无边框窗口**（`decorations(false)`，默认 `1140×760px`，最小 `840×580px`），自带 `.koma-titlebar` 拖拽与最小化/最大化/关闭 | 承载 Koma V4 主面板全部视图（`今天`、`计划与规则`、`偏好设置`） |
 
 - 自身进程跳过：`dg-win` 自动忽略 Koma 自身 PID 窗口，切回浮窗或主面板不会打断原有时间记录。
 
@@ -29,16 +29,22 @@
 ### 3.1 左侧栏 + 主画布响应骨架与全局浮层（`KomaOverlays.tsx`）
 - **宽屏（`> 820px`）**：固定 `232px` 侧栏 + 居中最大 `700px` 呼吸主画布，支持 **浅色 (`paper`)** 与 **暗色 (`dark`)** 切换。
 - **窄屏 / 桌面分屏（`≤ 820px`）**：侧栏自动收起为左滑抽屉（`☰` 呼出），标题栏不挤压换行。
-- **侧栏「目标账目」直接管理**：标题旁提供 `+` 按钮直开 `PlanEditorDialog` 新建目标；目标项悬停渐显 `⋯`（替换右侧时长显示，零布局抖动）或右键触发 `ActionMenu`，支持编辑（`update_plan`）与删除（`delete_plan`，经 `ConfirmDialog` 确认且保留已记录时长）。
+- **侧栏「目标账目」直接管理**：标题旁提供 `+` 按钮直开 `PlanEditorDialog` 新建目标（支持选填「每日参考投入（分钟）」`daily_target_ms`）；设置每日参考投入后，目标项左侧 `.ring-icon` 呈现当日完成进度环，目标视图副标题展示克制的「今日目标」参考提示；悬停渐显 `⋯`（替换右侧时长显示，零布局抖动）或右键触发 `ActionMenu`，支持编辑（`update_plan`）与删除（`delete_plan`，经 `ConfirmDialog` 确认且保留已记录时长）。
 - **侧栏底部常驻状态**：实时显示「记录中 / 仅计时」状态，点击「切换为仅计时」（或按 `P`）直接调用 `set_darkroom_timer(15 / 0)`。
 
 ### 3.2 主面板三大板块
 1. **今天（`TodayLedgerView`）**
+   - **历史日期切换与导出**：顶栏内置日期步进器（前一天 / 后一天 / 回到今天）与近 7 天快捷日期胶囊，联动 `get_app_snapshot(date)` 浏览任意历史单日账本；右上角提供 `导出` 菜单（`export_day_ledger`），支持导出或复制当日 Markdown 日报与 CSV 明细。
    - 顶部分段切换 **清单 / 时间轴（`V`）**，支持按「今天 / 待归类 / 已入账明细 / 各长期目标 / 仅计时」过滤视图；选中具体目标时右上角提供 `⋯` 管理菜单。
    - **当日索引**（清单态展示）：可折叠，含真实时刻比例带（空白处诚实代表无记录时段）与上/下午跳转列表。
-   - **行内渐进展开 + 悬停/右键快捷操作**：清单条目悬停轻显 `⋯` 与删除图标，清单行与时间轴色块均支持右键弹出 `ActionMenu` 快速归类或删除；展开抽屉内首屏置顶主操作与 `Del` 快捷删除；删除操作统一经居中 `ConfirmDialog`（`Enter` 确认 / `Esc` 取消）执行 `delete_block`；改账与操作反馈以**底部居中非遮挡浮条（`.toast`）**呈现（改账支持 `Ctrl+Z` / `Z` 撤回）。
-2. **计划与规则（`RulesView`）**：展示长期目标及其仓库/域名/关键词线索，复用 `PlanEditorDialog` 与 `ActionMenu` 进行新建/编辑/删除，以及生效中的 `rule_cache` 一键拉黑（`blacklist_rule_cache`）。
-3. **外发与隐私（`PrivacyView`）**：三档外发级别切换、进程黑名单维护（行内防重校验不顶掉撤销条）、当日 `outbound_logs` 脱敏审计查看，以及浮窗停靠形态切换与 Tauri 自动更新控制。
+   - **行内渐进展开、AI 条目描述与快捷操作**：当片段存在 AI 生成的一句话摘要（`AttributionDto.summary`）时，在泛化标题与展开抽屉中优先展示；清单条目悬停轻显 `⋯` 与删除图标，清单行与时间轴色块均支持右键弹出 `ActionMenu` 快速归类或删除；展开抽屉内首屏置顶主操作与 `Del` 快捷删除；删除操作统一经居中 `ConfirmDialog`（`Enter` 确认 / `Esc` 取消）执行 `delete_block`；改账与操作反馈以**底部居中非遮挡浮条（`.toast`）**呈现（改账支持 `Ctrl+Z` / `Z` 撤回）。
+2. **计划与规则（`RulesView`）**：展示长期目标（含可选每日参考投入）及其仓库/域名/关键词线索，复用 `PlanEditorDialog` 与 `ActionMenu` 进行新建/编辑/删除，以及生效中的 `rule_cache` 一键拉黑（`blacklist_rule_cache`）。
+3. **偏好设置（`PrivacyView`）**：采用克制自然中文文案，分为 4 个主分区与 1 个默认折叠区：
+   - **AI 整理与模型**：默认 `local_only`（「仅用本地规则」），可切换为「规则 + AI 补充」（`text_only` / `allow_screenshots`）；提供 Ollama 本地模型一键预设、文本/视觉模型地址与模型名配置、基于 Windows DPAPI 加密存储的 API Key 录入/清除（前端仅显示 `****xxxx` 掩码提示，永不落盘明文）、`AI 生成条目描述`（`ai_descriptions_enabled`）开关，以及 `立即整理待归类`（`run_ai_classify_now`）触发按钮。
+   - **隐私与记录保留**：维护「隐藏内容的应用」（进程黑名单，行内防重校验不顶掉撤销条）与敏感标题关键词，以及 `明细保留时长`（`retention_days`）选择。
+   - **桌面浮窗**：切换 3 种桌面浮窗形态（顶部灵动岛 / 桌面小块 / 仅快捷键呼出）并说明 `Alt + D` 快捷键。
+   - **关于与更新**：展示当前版本号与 Tauri 自动更新检查/安装控制。
+   - **AI 调用记录（默认折叠）**：展开后按当日 `outbound_logs` 查看每次模型调用的脱敏摘要、token 与估算费用。
 
 ---
 
@@ -46,37 +52,44 @@
 
 > 说明：当前 Rust 与 TypeScript DTO 采用同构手写契约（`AppSnapshot` / `AppSnapshotDto`），后续阶段可按架构规范引入 `ts-rs` 或 `tauri-specta` 自动生成。
 
-### 4.1 核心聚合快照模型
+### 4.1 核心聚合快照模型与关键扩展字段
 
 ```ts
 export interface AppSnapshot {
   summary: DailySummaryDto;
-  blocks: BuiltBlockDto[];
-  plans: PlanDto[];
+  blocks: BuiltBlockDto[]; // attributions[].summary?: string | null
+  plans: PlanDto[];        // 含可选 daily_target_ms?: number | null
   todos: TodoDto[];
   rule_cache: RuleCacheEntryDto[];
   outbound_logs: OutboundLogDto[];
   activities: ActivityBreakdownItemDto[];
   heatmap: HeatmapDayDto[];
-  settings: PrivacySettingsDto;
-  widget: WidgetStateDto; // 含可选 darkroom_remaining_ms
+  settings: PrivacySettingsDto; // 含 ai_descriptions_enabled、has_*_api_key、*_api_key_hint
+  widget: WidgetStateDto;       // 含可选 darkroom_remaining_ms
 }
 ```
 
-### 4.2 已注册的全部 24 个 Tauri Commands
+### 4.2 后端事件推送（Tauri v2 Event）
+
+- **`ledger-updated`**：所有写账、目标/待办变更、设置/密钥保存、暗房计时切换以及定时/手动 AI 归类完成后，Rust 端均会发送 `app.emit("ledger-updated", ())`。前端通过零依赖封装 `tauriListen("ledger-updated", ...)` 立即按当前 `selectedDate` 刷新快照，后台兜底轮询周期放宽至 `30s`。
+
+### 4.3 已注册的全部 27 个 Tauri Commands
 
 | 类别 | Command | 主要入参 | 返回 | 说明 |
 | --- | --- | --- | --- | --- |
-| **账本读写** | `get_app_snapshot` | — | `AppSnapshotDto` | 拉取当前完整前端快照 |
+| **账本读写** | `get_app_snapshot` | `{ date?: string \| null }` | `AppSnapshotDto` | 拉取指定日期（默认今天，`YYYY-MM-DD`）完整前端快照 |
+| | `export_day_ledger` | `{ date?: string \| null, format }` | `string` | 直接基于当日快照导出 `"markdown"` 或 `"csv"` 文本 |
 | | `add_todo` | `{ title, planId }` | `AppSnapshotDto` | 新增日常待办 |
 | | `toggle_todo` | `{ todoId }` | `AppSnapshotDto` | 切换待办完成态 |
-| | `add_plan` | `{ input }` | `AppSnapshotDto` | 新增长期目标与线索 |
-| | `update_plan` | `{ input }` | `AppSnapshotDto` | 编辑已有目标名称与线索 |
+| | `add_plan` | `{ input }` | `AppSnapshotDto` | 新增长期目标与线索（支持可选 `daily_target_ms`） |
+| | `update_plan` | `{ input }` | `AppSnapshotDto` | 编辑已有目标名称、线索与 `daily_target_ms` |
 | | `delete_plan` | `{ planId }` | `AppSnapshotDto` | 删除目标并清理关联映射（保留已记录时长） |
 | | `submit_correction` | `{ blockKey?, blockKeys?, planId }` | `AppSnapshotDto` | 写入用户手动修正并返回最新快照 |
 | | `delete_block` | `{ blockKey, startUtcMs, endUtcMs }` | `AppSnapshotDto` | 彻底删除单段活动记录并同步扣减当日总时长 |
 | | `blacklist_rule_cache` | `{ featureKey }` | `AppSnapshotDto` | 拉黑误学缓存规则 |
-| | `save_privacy_settings` | `{ partial }` | `AppSnapshotDto` | 持久化外发级别、黑名单与模型配置 |
+| | `save_privacy_settings` | `{ partial }` | `AppSnapshotDto` | 持久化 AI 模式、黑名单、保留时长、模型地址与 `ai_descriptions_enabled` |
+| | `save_model_api_key` | `{ kind, apiKey }` | `AppSnapshotDto` | 通过 Windows DPAPI 加密保存或清除 `"text"` / `"vision"` 模型 API Key（仅回传掩码提示） |
+| | `run_ai_classify_now` | `{ date?: string \| null }` | `AppSnapshotDto` | 立即对指定日期（默认今天）待归类时段执行一次 AI 补充归类并落库 |
 | | `set_darkroom_timer` | `{ minutes }` | `u64` | 开启或取消临时「仅计时」时段 |
 | **窗口控制** | `open_main_panel` | — | `void` | 按需创建并聚焦无边框主面板 |
 | | `set_widget_dock_mode` | `{ mode, width, height }` | `void` | 切换浮窗形态并重定位 |
