@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 chrono.workspace = true
 dg-core = { path = "../crates/dg-core" }
+dg-llm = { path = "../crates/dg-llm" }
 dg-runtime = { path = "../crates/dg-runtime" }
 dg-storage = { path = "../crates/dg-storage" }
 dg-win = { path = "../crates/dg-win" }

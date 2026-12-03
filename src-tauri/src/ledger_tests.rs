@@ -21,8 +21,11 @@ impl Fixture {
         let settings = PrivacySettingsDto::default();
         let (blacklist, _) = tokio::sync::watch::channel(settings.blacklist());
         let (live_tx, live_state) = tokio::sync::watch::channel::<Option<LiveActivityState>>(None);
+        let db_path = dir.join("test.db");
+        let storage = Storage::open(&db_path).unwrap();
         let state = DesktopState {
-            db_path: dir.join("test.db"),
+            db_path,
+            storage: Mutex::new(storage),
             settings_path: dir.join("settings.json"),
             pos_path: dir.join("position.json"),
             rules: RulesConfig::from_toml_str(DEFAULT_RULES_TOML).unwrap(),
@@ -59,7 +62,7 @@ impl Fixture {
             is_blacklisted: false,
         };
         self.state
-            .open_storage()
+            .lock_storage()
             .unwrap()
             .insert_segment(&seg)
             .unwrap();
@@ -70,7 +73,7 @@ impl Fixture {
     }
     fn plan(&self, id: &str) {
         self.state
-            .open_storage()
+            .lock_storage()
             .unwrap()
             .upsert_plan(&Plan {
                 id: id.into(),
@@ -85,7 +88,7 @@ impl Fixture {
     }
     fn correct(&self, keys: &[String], plan: &str, t: i64) {
         self.state
-            .open_storage()
+            .lock_storage()
             .unwrap()
             .correct_blocks(keys, plan, UtcMs(t))
             .unwrap();
@@ -212,7 +215,7 @@ fn custom_blacklist_is_persisted_published_and_scrubs_the_open_segment() {
 fn live_state_merges_active_non_idle_and_redacts_blacklisted() -> Result<(), String> {
     let f = Fixture::new();
     f.state
-        .open_storage()?
+        .lock_storage()?
         .upsert_plan(&Plan {
             id: "plan_alpha".into(),
             name: "Alpha Project".into(),
@@ -301,7 +304,7 @@ fn live_state_merges_active_non_idle_and_redacts_blacklisted() -> Result<(), Str
 fn retention_purge_materializes_daily_plan_totals_and_preserves_history_and_heatmap(
 ) -> Result<(), String> {
     let f = Fixture::new();
-    let storage = f.state.open_storage()?;
+    let storage = f.state.lock_storage()?;
     storage
         .upsert_plan(&Plan {
             id: "QA".into(),
@@ -421,7 +424,7 @@ fn retention_purge_materializes_daily_plan_totals_and_preserves_history_and_heat
     assert_eq!(affected, 2);
 
     // Verify expired segment titles were redacted while recent/today titles remain intact.
-    let storage = f.state.open_storage()?;
+    let storage = f.state.lock_storage()?;
     let old_segs = storage
         .query_segments_between(UtcMs(old_midnight), UtcMs(old_midnight + 200 * MIN as i64))
         .map_err(|e| e.to_string())?;
@@ -488,6 +491,7 @@ fn atomic_write_replaces_settings_and_widget_pos_without_leaving_temp_files() ->
             vision_model_base_url: None,
             vision_model_name: None,
             retention_days: Some(14),
+            ai_descriptions_enabled: None,
         },
     )?;
     let loaded = load_settings_file(&f.state.settings_path);
@@ -545,7 +549,7 @@ fn deleting_block_reduces_total_ms_and_preserves_conservation() -> Result<(), St
 
     let del_block = &before.blocks[1];
     {
-        let mut storage = f.state.open_storage()?;
+        let mut storage = f.state.lock_storage()?;
         storage
             .delete_block_range(
                 UtcMs(del_block.start_utc_ms),
@@ -579,7 +583,7 @@ fn deleting_plan_removes_goal_but_preserves_recorded_duration() -> Result<(), St
     assert_eq!(before.summary.identified_ms, 20 * MIN);
 
     {
-        let mut storage = f.state.open_storage()?;
+        let mut storage = f.state.lock_storage()?;
         let deleted = storage.delete_plan("QA").map_err(|e| e.to_string())?;
         assert!(deleted);
     }

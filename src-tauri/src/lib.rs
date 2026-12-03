@@ -9,9 +9,13 @@
 
 #![forbid(unsafe_code)]
 
+mod ai_worker;
+mod export;
 mod ledger_days;
 #[cfg(test)]
 mod ledger_tests;
+mod settings;
+
 use chrono::{Days, Duration as ChronoDuration, Local, NaiveDate};
 use dg_core::rules::BlacklistSettings;
 use dg_core::{
@@ -22,16 +26,19 @@ use dg_runtime::{IdleProbe, LiveActivityState, Runtime};
 use dg_storage::{DailyPlanTotalRow, Storage, TodoRow};
 use dg_win::{is_fullscreen_app_active, now_utc_and_mono, WinCollector, WinIdleProbe};
 use serde::{Deserialize, Serialize};
+use settings::{
+    atomic_write_file, load_settings_file, refresh_api_key_hints, save_dpapi_api_key,
+    save_settings_file, PrivacySettingsDto, PrivacySettingsPatch,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -49,54 +56,6 @@ impl IdleProbe for DesktopIdleProbe {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PrivacySettingsDto {
-    outbound_level: String,
-    blacklist_processes: Vec<String>,
-    blacklist_keywords: Vec<String>,
-    text_model_base_url: String,
-    text_model_name: String,
-    vision_model_base_url: String,
-    vision_model_name: String,
-    retention_days: u32,
-}
-
-impl Default for PrivacySettingsDto {
-    fn default() -> Self {
-        Self {
-            outbound_level: "text_only".to_string(),
-            blacklist_processes: vec![
-                "keepassxc.exe".to_string(),
-                "1password.exe".to_string(),
-                "bitwarden.exe".to_string(),
-            ],
-            blacklist_keywords: vec![
-                "InPrivate".to_string(),
-                "无痕".to_string(),
-                "隐身".to_string(),
-                "网上银行".to_string(),
-            ],
-            text_model_base_url: "https://api.deepseek.com/v1".to_string(),
-            text_model_name: "deepseek-chat".to_string(),
-            vision_model_base_url: String::new(),
-            vision_model_name: String::new(),
-            retention_days: 30,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct PrivacySettingsPatch {
-    outbound_level: Option<String>,
-    blacklist_processes: Option<Vec<String>>,
-    blacklist_keywords: Option<Vec<String>>,
-    text_model_base_url: Option<String>,
-    text_model_name: Option<String>,
-    vision_model_base_url: Option<String>,
-    vision_model_name: Option<String>,
-    retention_days: Option<u32>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 struct AddPlanInput {
     name: String,
@@ -104,6 +63,8 @@ struct AddPlanInput {
     repos: Vec<String>,
     domains: Vec<String>,
     keywords: Vec<String>,
+    #[serde(default)]
+    daily_target_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -114,62 +75,66 @@ struct UpdatePlanInput {
     repos: Vec<String>,
     domains: Vec<String>,
     keywords: Vec<String>,
+    #[serde(default)]
+    daily_target_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct DailySummaryDto {
-    date: String,
-    total_ms: u64,
-    identified_ms: u64,
-    unidentified_ms: u64,
-    blacklisted_ms: u64,
-    possible_idle_ms: u64,
-    tentative_ms: u64,
-    by_category: BTreeMap<String, u64>,
+pub(crate) struct DailySummaryDto {
+    pub(crate) date: String,
+    pub(crate) total_ms: u64,
+    pub(crate) identified_ms: u64,
+    pub(crate) unidentified_ms: u64,
+    pub(crate) blacklisted_ms: u64,
+    pub(crate) possible_idle_ms: u64,
+    pub(crate) tentative_ms: u64,
+    pub(crate) by_category: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct AttributionDto {
-    plan_id: String,
-    plan_name: String,
-    duration_ms: u64,
-    status: String,
-    source: String,
-    confidence: f32,
-    evidence: String,
+pub(crate) struct AttributionDto {
+    pub(crate) plan_id: String,
+    pub(crate) plan_name: String,
+    pub(crate) duration_ms: u64,
+    pub(crate) status: String,
+    pub(crate) source: String,
+    pub(crate) confidence: f32,
+    pub(crate) evidence: String,
+    pub(crate) summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct InterleaveTagDto {
-    label: String,
-    duration_ms: u64,
-    switch_count: u32,
+pub(crate) struct InterleaveTagDto {
+    pub(crate) label: String,
+    pub(crate) duration_ms: u64,
+    pub(crate) switch_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct BuiltBlockDto {
-    block_key: String,
-    start_utc_ms: i64,
-    end_utc_ms: i64,
-    duration_ms: u64,
-    attributions: Vec<AttributionDto>,
-    interleave_summary: Vec<InterleaveTagDto>,
-    segment_count: usize,
-    is_idle: bool,
-    is_blacklisted: bool,
-    unidentified: bool,
+pub(crate) struct BuiltBlockDto {
+    pub(crate) block_key: String,
+    pub(crate) start_utc_ms: i64,
+    pub(crate) end_utc_ms: i64,
+    pub(crate) duration_ms: u64,
+    pub(crate) attributions: Vec<AttributionDto>,
+    pub(crate) interleave_summary: Vec<InterleaveTagDto>,
+    pub(crate) segment_count: usize,
+    pub(crate) is_idle: bool,
+    pub(crate) is_blacklisted: bool,
+    pub(crate) unidentified: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct PlanDto {
-    id: String,
-    name: String,
-    description: String,
-    keywords: Vec<String>,
-    repos: Vec<String>,
-    domains: Vec<String>,
-    today_ms: u64,
-    total_ms: u64,
+pub(crate) struct PlanDto {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) keywords: Vec<String>,
+    pub(crate) repos: Vec<String>,
+    pub(crate) domains: Vec<String>,
+    pub(crate) daily_target_ms: Option<u64>,
+    pub(crate) today_ms: u64,
+    pub(crate) total_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,10 +209,10 @@ struct WidgetStateDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct AppSnapshotDto {
-    summary: DailySummaryDto,
-    blocks: Vec<BuiltBlockDto>,
-    plans: Vec<PlanDto>,
+pub(crate) struct AppSnapshotDto {
+    pub(crate) summary: DailySummaryDto,
+    pub(crate) blocks: Vec<BuiltBlockDto>,
+    pub(crate) plans: Vec<PlanDto>,
     todos: Vec<TodoDto>,
     rule_cache: Vec<RuleCacheEntryDto>,
     outbound_logs: Vec<OutboundLogDto>,
@@ -263,41 +228,6 @@ struct SavedWidgetPos {
     y: i32,
 }
 
-/// Atomically write `bytes` to `path` via a same-directory temp file and `std::fs::rename`.
-fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "invalid target file path".to_string())?;
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{file_name}.{}.{seq}.tmp", std::process::id());
-    let tmp_path = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-        _ => PathBuf::from(tmp_name),
-    };
-    let write_res = (|| -> Result<(), String> {
-        let mut file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err.to_string());
-    }
-    Ok(())
-}
-
 fn save_widget_pos(path: &Path, pos: SavedWidgetPos) {
     if let Ok(json) = serde_json::to_vec(&pos) {
         if let Err(err) = atomic_write_file(path, &json) {
@@ -306,10 +236,11 @@ fn save_widget_pos(path: &Path, pos: SavedWidgetPos) {
     }
 }
 
-struct DesktopState {
+pub(crate) struct DesktopState {
     blacklist: tokio::sync::watch::Sender<BlacklistSettings>,
     live_state: tokio::sync::watch::Receiver<Option<LiveActivityState>>,
     history: Mutex<ledger_days::History>,
+    storage: Mutex<Storage>,
     db_path: PathBuf,
     settings_path: PathBuf,
     pos_path: PathBuf,
@@ -322,8 +253,14 @@ struct DesktopState {
 }
 
 impl DesktopState {
-    fn open_storage(&self) -> Result<Storage, String> {
-        Storage::open(&self.db_path).map_err(|e| format!("open db failed: {e}"))
+    fn lock_storage(&self) -> Result<MutexGuard<'_, Storage>, String> {
+        self.storage
+            .lock()
+            .map_err(|_| "storage lock unavailable".to_string())
+    }
+
+    fn settings_dir(&self) -> &Path {
+        self.settings_path.parent().unwrap_or_else(|| Path::new("."))
     }
 
     fn current_settings(&self) -> PrivacySettingsDto {
@@ -381,21 +318,16 @@ fn data_dir() -> PathBuf {
     }
 }
 
-fn load_settings_file(path: &Path) -> PrivacySettingsDto {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<PrivacySettingsDto>(&raw).ok())
-        .unwrap_or_default()
+fn parse_snapshot_date(date: Option<&str>) -> Result<NaiveDate, String> {
+    match date.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(Local::now().date_naive()),
+        Some(raw) => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+            .map_err(|e| format!("invalid date '{raw}' (expected YYYY-MM-DD): {e}")),
+    }
 }
 
-impl PrivacySettingsDto {
-    fn blacklist(&self) -> BlacklistSettings {
-        BlacklistSettings {
-            processes: self.blacklist_processes.clone(),
-            title_keywords: self.blacklist_keywords.clone(),
-            force_all: false,
-        }
-    }
+fn emit_ledger_updated(app: &AppHandle) {
+    let _ = app.emit("ledger-updated", ());
 }
 
 fn build_snapshot(state: &DesktopState) -> Result<AppSnapshotDto, String> {
@@ -403,7 +335,7 @@ fn build_snapshot(state: &DesktopState) -> Result<AppSnapshotDto, String> {
 }
 
 fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapshotDto, String> {
-    let storage = state.open_storage()?;
+    let storage = state.lock_storage()?;
     let _read = storage.read_transaction().map_err(|e| e.to_string())?;
     let date_iso = today.format("%Y-%m-%d").to_string();
 
@@ -551,6 +483,7 @@ fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapsh
                     source: a.source.as_str().to_string(),
                     confidence: a.confidence,
                     evidence: a.evidence.clone(),
+                    summary: None,
                 }
             })
             .collect();
@@ -712,6 +645,7 @@ fn snapshot_for_date(state: &DesktopState, today: NaiveDate) -> Result<AppSnapsh
                 keywords: p.keywords,
                 repos: p.repos,
                 domains: p.domains,
+                daily_target_ms: None,
                 today_ms,
                 total_ms,
             }
@@ -1121,103 +1055,149 @@ fn ensure_main_panel(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_app_snapshot(state: State<'_, DesktopState>) -> Result<AppSnapshotDto, String> {
-    build_snapshot(&state)
+fn get_app_snapshot(
+    state: State<'_, DesktopState>,
+    date: Option<String>,
+) -> Result<AppSnapshotDto, String> {
+    let target_date = parse_snapshot_date(date.as_deref())?;
+    snapshot_for_date(&state, target_date)
+}
+
+#[tauri::command]
+fn export_day_ledger(
+    state: State<'_, DesktopState>,
+    date: Option<String>,
+    format: String,
+) -> Result<String, String> {
+    let target_date = parse_snapshot_date(date.as_deref())?;
+    let snapshot = snapshot_for_date(&state, target_date)?;
+    export::export_snapshot(&snapshot, &format)
 }
 
 #[tauri::command]
 fn add_todo(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     title: String,
     plan_id: Option<String>,
 ) -> Result<AppSnapshotDto, String> {
-    let storage = state.open_storage()?;
-    let (utc_ms, _) = now_utc_and_mono();
-    let date_iso = Local::now().date_naive().format("%Y-%m-%d").to_string();
-    let row = TodoRow {
-        id: format!("todo_{}", utc_ms.as_i64()),
-        title: title.trim().to_string(),
-        due_date: Some(date_iso),
-        plan_id,
-        completed: false,
-    };
-    storage
-        .upsert_todo(&row)
-        .map_err(|e| format!("upsert todo: {e}"))?;
+    {
+        let storage = state.lock_storage()?;
+        let (utc_ms, _) = now_utc_and_mono();
+        let date_iso = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let row = TodoRow {
+            id: format!("todo_{}", utc_ms.as_i64()),
+            title: title.trim().to_string(),
+            due_date: Some(date_iso),
+            plan_id,
+            completed: false,
+        };
+        storage
+            .upsert_todo(&row)
+            .map_err(|e| format!("upsert todo: {e}"))?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
-fn toggle_todo(state: State<'_, DesktopState>, todo_id: String) -> Result<AppSnapshotDto, String> {
-    let storage = state.open_storage()?;
-    storage
-        .toggle_todo(&todo_id)
-        .map_err(|e| format!("toggle todo: {e}"))?;
+fn toggle_todo(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    todo_id: String,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let storage = state.lock_storage()?;
+        storage
+            .toggle_todo(&todo_id)
+            .map_err(|e| format!("toggle todo: {e}"))?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
-fn add_plan(state: State<'_, DesktopState>, input: AddPlanInput) -> Result<AppSnapshotDto, String> {
-    let storage = state.open_storage()?;
-    let (utc_ms, _) = now_utc_and_mono();
-    let plan = Plan {
-        id: format!("plan_{}", utc_ms.as_i64()),
-        name: input.name.trim().to_string(),
-        description: input.description.trim().to_string(),
-        keywords: input.keywords,
-        repos: input.repos,
-        domains: input.domains,
-        archived: false,
-    };
-    storage
-        .upsert_plan(&plan)
-        .map_err(|e| format!("upsert plan: {e}"))?;
+fn add_plan(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    input: AddPlanInput,
+) -> Result<AppSnapshotDto, String> {
+    let _ = input.daily_target_ms;
+    {
+        let storage = state.lock_storage()?;
+        let (utc_ms, _) = now_utc_and_mono();
+        let plan = Plan {
+            id: format!("plan_{}", utc_ms.as_i64()),
+            name: input.name.trim().to_string(),
+            description: input.description.trim().to_string(),
+            keywords: input.keywords,
+            repos: input.repos,
+            domains: input.domains,
+            archived: false,
+        };
+        storage
+            .upsert_plan(&plan)
+            .map_err(|e| format!("upsert plan: {e}"))?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
 fn update_plan(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     input: UpdatePlanInput,
 ) -> Result<AppSnapshotDto, String> {
+    let _ = input.daily_target_ms;
     let id = input.id.trim().to_string();
     let name = input.name.trim().to_string();
     if id.is_empty() || name.is_empty() {
         return Err("Plan id and name must not be empty".into());
     }
-    let storage = state.open_storage()?;
-    let plan = Plan {
-        id,
-        name,
-        description: input.description.trim().to_string(),
-        keywords: input.keywords,
-        repos: input.repos,
-        domains: input.domains,
-        archived: false,
-    };
-    storage
-        .upsert_plan(&plan)
-        .map_err(|e| format!("upsert plan: {e}"))?;
+    {
+        let storage = state.lock_storage()?;
+        let plan = Plan {
+            id,
+            name,
+            description: input.description.trim().to_string(),
+            keywords: input.keywords,
+            repos: input.repos,
+            domains: input.domains,
+            archived: false,
+        };
+        storage
+            .upsert_plan(&plan)
+            .map_err(|e| format!("upsert plan: {e}"))?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
-fn delete_plan(state: State<'_, DesktopState>, plan_id: String) -> Result<AppSnapshotDto, String> {
-    let mut storage = state.open_storage()?;
-    storage
-        .delete_plan(&plan_id)
-        .map_err(|e| format!("delete plan: {e}"))?;
+fn delete_plan(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    plan_id: String,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut storage = state.lock_storage()?;
+        storage
+            .delete_plan(&plan_id)
+            .map_err(|e| format!("delete plan: {e}"))?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
 fn submit_correction(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     block_key: Option<String>,
     block_keys: Option<Vec<String>>,
     plan_id: String,
 ) -> Result<AppSnapshotDto, String> {
-    let mut storage = state.open_storage()?;
     let mut keys = block_keys.unwrap_or_default();
     keys.extend(block_key);
     keys.sort();
@@ -1225,15 +1205,20 @@ fn submit_correction(
     if keys.is_empty() {
         return Err("No blocks selected".into());
     }
-    let (utc_ms, _) = now_utc_and_mono();
-    storage
-        .correct_blocks(&keys, &plan_id, utc_ms)
-        .map_err(|e| e.to_string())?;
+    {
+        let mut storage = state.lock_storage()?;
+        let (utc_ms, _) = now_utc_and_mono();
+        storage
+            .correct_blocks(&keys, &plan_id, utc_ms)
+            .map_err(|e| e.to_string())?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
 fn delete_block(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     block_key: String,
     start_utc_ms: i64,
@@ -1242,35 +1227,44 @@ fn delete_block(
     if end_utc_ms <= start_utc_ms {
         return Err("Invalid block time range".into());
     }
-    let mut storage = state.open_storage()?;
-    storage
-        .delete_block_range(
-            UtcMs::new(start_utc_ms),
-            UtcMs::new(end_utc_ms),
-            Some(&block_key),
-        )
-        .map_err(|e| format!("delete block: {e}"))?;
+    {
+        let mut storage = state.lock_storage()?;
+        storage
+            .delete_block_range(
+                UtcMs::new(start_utc_ms),
+                UtcMs::new(end_utc_ms),
+                Some(&block_key),
+            )
+            .map_err(|e| format!("delete block: {e}"))?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
 fn blacklist_rule_cache(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     feature_key: String,
 ) -> Result<AppSnapshotDto, String> {
-    let storage = state.open_storage()?;
-    storage
-        .blacklist_rule_cache_key(&feature_key)
-        .map_err(|e| format!("blacklist rule cache: {e}"))?;
+    {
+        let storage = state.lock_storage()?;
+        storage
+            .blacklist_rule_cache_key(&feature_key)
+            .map_err(|e| format!("blacklist rule cache: {e}"))?;
+    }
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
 #[tauri::command]
 fn save_privacy_settings(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     partial: PrivacySettingsPatch,
 ) -> Result<AppSnapshotDto, String> {
     update_privacy_settings(&state, partial)?;
+    emit_ledger_updated(&app);
     build_snapshot(&state)
 }
 
@@ -1284,35 +1278,13 @@ fn update_privacy_settings(
             .lock()
             .map_err(|_| "settings lock unavailable")?;
         let mut guard = saved.clone();
-        if let Some(v) = partial.outbound_level {
-            guard.outbound_level = v;
-        }
-        if let Some(v) = partial.blacklist_processes {
-            guard.blacklist_processes = v;
-        }
-        if let Some(v) = partial.blacklist_keywords {
-            guard.blacklist_keywords = v;
-        }
-        if let Some(v) = partial.text_model_base_url {
-            guard.text_model_base_url = v;
-        }
-        if let Some(v) = partial.text_model_name {
-            guard.text_model_name = v;
-        }
-        if let Some(v) = partial.vision_model_base_url {
-            guard.vision_model_base_url = v;
-        }
-        if let Some(v) = partial.vision_model_name {
-            guard.vision_model_name = v;
-        }
-        if let Some(v) = partial.retention_days {
-            guard.retention_days = v;
-        }
-        let json = serde_json::to_vec_pretty(&guard).map_err(|e| e.to_string())?;
-        atomic_write_file(&state.settings_path, &json)?;
+        let retention_changed = partial.retention_days.is_some();
+        guard.apply_patch(partial);
+        refresh_api_key_hints(state.settings_dir(), &mut guard);
+        save_settings_file(&state.settings_path, &guard)?;
         let new_retention = guard.retention_days;
         *saved = guard;
-        if partial.retention_days.is_some() && new_retention > 0 {
+        if retention_changed && new_retention > 0 {
             Some(new_retention)
         } else {
             None
@@ -1330,10 +1302,60 @@ fn update_privacy_settings(
     Ok(())
 }
 
+fn update_model_api_key(state: &DesktopState, kind: &str, api_key: &str) -> Result<(), String> {
+    let (has_key, hint) = save_dpapi_api_key(state.settings_dir(), kind, api_key)?;
+    let mut saved = state
+        .settings
+        .lock()
+        .map_err(|_| "settings lock unavailable")?;
+    match kind {
+        "text" => {
+            saved.has_text_api_key = has_key;
+            saved.text_api_key_hint = hint;
+        }
+        "vision" => {
+            saved.has_vision_api_key = has_key;
+            saved.vision_api_key_hint = hint;
+        }
+        _ => return Err(format!("unsupported api key kind: {kind}")),
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn set_darkroom_timer(state: State<'_, DesktopState>, minutes: u32) -> Result<u64, String> {
+fn save_model_api_key(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    kind: String,
+    api_key: String,
+) -> Result<AppSnapshotDto, String> {
+    update_model_api_key(&state, &kind, &api_key)?;
+    emit_ledger_updated(&app);
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+async fn run_ai_classify_now(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    date: Option<String>,
+) -> Result<AppSnapshotDto, String> {
+    let target_date = parse_snapshot_date(date.as_deref())?;
+    let _cfg = ai_worker::build_llm_config(&state.current_settings(), state.settings_dir());
+    emit_ledger_updated(&app);
+    snapshot_for_date(&state, target_date)
+}
+
+#[tauri::command]
+fn set_darkroom_timer(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    minutes: u32,
+) -> Result<u64, String> {
     let now_utc = now_utc_and_mono().0.as_i64();
-    Ok(state.set_darkroom_minutes(minutes, now_utc))
+    let rem = state.set_darkroom_minutes(minutes, now_utc);
+    emit_ledger_updated(&app);
+    Ok(rem)
 }
 
 #[tauri::command]
@@ -1626,10 +1648,19 @@ pub fn run() {
         tokio::sync::watch::channel::<Option<LiveActivityState>>(None);
     spawn_background_collector(db_path.clone(), collector_rules, updates, live_state_tx);
 
+    let storage = match Storage::open(&db_path) {
+        Ok(s) => s,
+        Err(err) => {
+            warn!(%err, "failed to open persistent SQLite connection");
+            return;
+        }
+    };
+
     let state = DesktopState {
         blacklist,
         live_state: live_state_rx,
         history: Mutex::default(),
+        storage: Mutex::new(storage),
         db_path,
         settings_path,
         pos_path: pos_path.clone(),
@@ -1807,6 +1838,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_snapshot,
+            export_day_ledger,
             add_todo,
             toggle_todo,
             add_plan,
@@ -1816,6 +1848,8 @@ pub fn run() {
             delete_block,
             blacklist_rule_cache,
             save_privacy_settings,
+            save_model_api_key,
+            run_ai_classify_now,
             set_darkroom_timer,
             open_main_panel,
             set_widget_dock_mode,
