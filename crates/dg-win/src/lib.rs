@@ -17,7 +17,7 @@ pub use dpapi::{load_or_create_master_key, protect_bytes, unprotect_bytes, Dpapi
 pub use foreground::{is_fullscreen_app_active, ForegroundSnapshot};
 pub use input::{now_utc_and_mono, read_last_input_tick_ms};
 pub use screen::ScreenChangeDetector;
-pub use uia::probe_browser_url_with_timeout;
+pub use uia::{probe_app_context_with_timeout, probe_browser_url_with_timeout};
 
 use std::sync::Mutex;
 
