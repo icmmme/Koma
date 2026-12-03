@@ -360,7 +360,7 @@ export function PlanEditorDialog({ open, initialPlan, onSave, onClose }: PlanEdi
               type="number"
               min={0}
               max={1440}
-              step={15}
+              step={1}
               placeholder="例如：120（即 2 小时），留空则不设目标"
               value={dailyTargetMinText}
               onChange={(e) => setDailyTargetMinText(e.target.value)}
