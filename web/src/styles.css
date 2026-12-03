@@ -972,6 +972,17 @@ main.koma-main {
   line-height: 1.4;
 }
 
+.drawer-summary {
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.5;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  border-left: 2px solid var(--blue);
+  margin: 2px 0;
+}
+
 .drawer-evidence {
   font-size: 12.5px;
   color: var(--muted);
@@ -1410,6 +1421,286 @@ main.koma-main {
   color: var(--muted);
   line-height: 1.4;
   display: block;
+}
+
+/* History Date Switcher Bar */
+.date-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.date-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.date-nav-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.date-nav-btn:hover:not(:disabled) {
+  background: var(--surface-active);
+  border-color: var(--border-strong);
+}
+
+.date-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.date-current {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 92px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.date-today-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--blue);
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  margin-left: 4px;
+}
+
+.date-today-btn:hover {
+  background: var(--blue-tint);
+  border-color: var(--blue);
+}
+
+.date-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.date-pill {
+  position: relative;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.date-pill:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.date-pill.active {
+  background: var(--surface-active);
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.date-pill-dot {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: var(--blue);
+  opacity: 0.72;
+}
+
+.head-export-btn {
+  height: 28px;
+  padding: 0 10px;
+}
+
+/* Preferences / Settings View */
+.settings-card {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.settings-card-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.settings-divider {
+  height: 1px;
+  background: var(--border);
+}
+
+.settings-key-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.key-saved-badge {
+  font-size: 11.5px;
+  color: var(--sage);
+  background: var(--sage-tint);
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-input {
+  flex: 1 1 220px;
+  border: 1px solid var(--border-strong);
+  background: var(--canvas-bg);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.settings-input:focus {
+  outline: none;
+  border-color: var(--focus-ring);
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.koma-switch {
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-active);
+  padding: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.koma-switch.on {
+  background: var(--blue);
+  border-color: var(--blue);
+}
+
+.koma-switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transform: translateX(0);
+  transition: transform 0.15s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.koma-switch.on .koma-switch-thumb {
+  transform: translateX(16px);
+}
+
+.settings-subblock {
+  padding: 12px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-subblock-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-ai-logs {
+  margin-top: 22px;
+  border: 1px solid var(--border);
+  padding: 10px 14px;
 }
 
 /* Non-overlapping Bottom Toast */

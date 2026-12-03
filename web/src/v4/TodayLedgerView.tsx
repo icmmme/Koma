@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MoreHorizontal, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, MoreHorizontal, Trash2 } from "lucide-react";
 import type { AppSnapshot, BuiltBlockDto, PlanDto } from "../types/ledger";
 import {
   blockPrimaryMeta,
@@ -10,12 +10,18 @@ import {
   minuteOfDay,
   planColor,
   planToneClass,
+  recentDatesIso,
+  shiftIsoDate,
+  todayIsoDate,
   type LedgerNavId,
 } from "./format";
 
 interface TodayLedgerViewProps {
   snapshot: AppSnapshot;
   activeNav: LedgerNavId;
+  selectedDate: string | null;
+  onSelectDate: (date: string | null) => void;
+  onOpenExportMenu: (x: number, y: number) => void;
   viewMode: "list" | "timeline";
   onViewModeChange: (mode: "list" | "timeline") => void;
   indexOpen: boolean;
@@ -69,6 +75,9 @@ export function blockMatchesNav(
 export function TodayLedgerView({
   snapshot,
   activeNav,
+  selectedDate,
+  onSelectDate,
+  onOpenExportMenu,
   viewMode,
   onViewModeChange,
   indexOpen,
@@ -96,7 +105,11 @@ export function TodayLedgerView({
     .slice()
     .sort((a, b) => a.start_utc_ms - b.start_utc_ms);
 
-  const dateInfo = formatCnDate(snapshot.summary.date);
+  const todayIso = todayIsoDate();
+  const currentIso = selectedDate ?? snapshot.summary.date ?? todayIso;
+  const isToday = selectedDate === null || currentIso === todayIso;
+  const yesterdayIso = shiftIsoDate(todayIso, -1);
+  const dateInfo = formatCnDate(currentIso);
   const showToggle = activeNav === "all";
   const isTimeline = showToggle && viewMode === "timeline";
   const showIndex = showToggle && viewMode === "list";
@@ -104,7 +117,7 @@ export function TodayLedgerView({
   const scopedBlocks = activeBlocks.filter((b) => blockMatchesNav(b, activeNav, snapshot));
 
   // Header metadata derived from Rust summary DTOs
-  let heading = `今天 · ${dateInfo.short}`;
+  let heading = isToday ? `今天 · ${dateInfo.short}` : `${dateInfo.short} · ${dateInfo.weekday}`;
   let iconNode: React.ReactNode = <span className="star-mark">★</span>;
   let mainDurationMs = snapshot.summary.total_ms;
   let subText = "";
@@ -117,7 +130,8 @@ export function TodayLedgerView({
   ).length;
 
   if (activeNav === "all") {
-    if (unCnt > 0) subText = `${dateInfo.weekday} · ${unCnt} 笔待归类`;
+    if (activeBlocks.length === 0) subText = `${dateInfo.weekday} · 暂无记录`;
+    else if (unCnt > 0) subText = `${dateInfo.weekday} · ${unCnt} 笔待归类`;
     else if (tentCnt > 0) subText = `${dateInfo.weekday} · ${tentCnt} 笔暂定待核对`;
     else subText = `${dateInfo.weekday} · 已全部入账`;
   } else if (activeNav === "unclassified") {
@@ -142,7 +156,11 @@ export function TodayLedgerView({
       : activeNav === "blacklisted"
         ? snapshot.summary.blacklisted_ms
         : scopedBlocks.reduce((acc, b) => acc + b.duration_ms, 0);
-    subText = `${scopedBlocks.length} 笔记录 · 全天 ${fmtDuration(snapshot.summary.total_ms)}`;
+    if (plan?.daily_target_ms && plan.daily_target_ms > 0) {
+      subText = `${scopedBlocks.length} 笔记录 · ${isToday ? "今日目标" : "当日目标"} ${fmtDuration(plan.daily_target_ms)}`;
+    } else {
+      subText = `${scopedBlocks.length} 笔记录 · 全天 ${fmtDuration(snapshot.summary.total_ms)}`;
+    }
   }
 
   const jumpToBlock = (blockKey: string) => {
@@ -273,6 +291,7 @@ export function TodayLedgerView({
 
         <div className="drawer-meta-line">
           {statusLine ? <div className="drawer-status">{statusLine}</div> : null}
+          {meta.summary ? <div className="drawer-summary">{meta.summary}</div> : null}
           <div className="drawer-evidence">{meta.evidence}</div>
         </div>
 
@@ -672,6 +691,23 @@ export function TodayLedgerView({
   };
 
   const activePlan = snapshot.plans.find((p) => p.id === activeNav) ?? null;
+  const recent7 = recentDatesIso(todayIso, 7);
+  const heatmapByDate = new Map(snapshot.heatmap.map((d) => [d.date, d.total_ms]));
+
+  const handleStepDate = (delta: number) => {
+    const nextIso = shiftIsoDate(currentIso, delta);
+    if (nextIso >= todayIso) {
+      onSelectDate(null);
+    } else {
+      onSelectDate(nextIso);
+    }
+  };
+
+  const dateChipLabel = isToday
+    ? `今天 / ${dateInfo.short}`
+    : currentIso === yesterdayIso
+      ? `昨天 / ${dateInfo.short}`
+      : `${dateInfo.short} ${dateInfo.weekday}`;
 
   return (
     <>
@@ -710,6 +746,19 @@ export function TodayLedgerView({
               </button>
             </div>
           ) : null}
+          <button
+            type="button"
+            className="act-btn head-export-btn"
+            aria-label="导出当日账本"
+            title="导出 Markdown 日报或 CSV 明细"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              onOpenExportMenu(rect.right, rect.bottom + 6);
+            }}
+          >
+            <Download size={13} />
+            <span>导出</span>
+          </button>
           {activePlan ? (
             <button
               type="button"
@@ -728,6 +777,63 @@ export function TodayLedgerView({
             <div className="total-val">{fmtDuration(mainDurationMs)}</div>
             <div className="total-sub">{subText}</div>
           </div>
+        </div>
+      </div>
+
+      <div className="date-bar" aria-label="日期切换">
+        <div className="date-stepper">
+          <button
+            type="button"
+            className="date-nav-btn"
+            aria-label="前一天"
+            title="查看前一天"
+            onClick={() => handleStepDate(-1)}
+          >
+            <ChevronLeft size={14} />
+          </button>
+          <span className="date-current">{dateChipLabel}</span>
+          <button
+            type="button"
+            className="date-nav-btn"
+            aria-label="后一天"
+            title="查看后一天"
+            disabled={isToday}
+            onClick={() => handleStepDate(1)}
+          >
+            <ChevronRight size={14} />
+          </button>
+          {!isToday ? (
+            <button
+              type="button"
+              className="date-today-btn"
+              onClick={() => onSelectDate(null)}
+            >
+              回到今天
+            </button>
+          ) : null}
+        </div>
+
+        <div className="date-pills" role="group" aria-label="最近 7 天">
+          {recent7.map((iso) => {
+            const isSel = iso === currentIso;
+            const isPillToday = iso === todayIso;
+            const dayNum = Number(iso.split("-")[2]);
+            const hasData = (heatmapByDate.get(iso) ?? 0) > 0;
+            const pillDate = formatCnDate(iso);
+            return (
+              <button
+                key={iso}
+                type="button"
+                className={`date-pill ${isSel ? "active" : ""}`}
+                title={`${pillDate.short} ${pillDate.weekday}`}
+                aria-pressed={isSel}
+                onClick={() => onSelectDate(isPillToday ? null : iso)}
+              >
+                <span>{isPillToday ? "今" : dayNum}</span>
+                {hasData ? <span className="date-pill-dot" /> : null}
+              </button>
+            );
+          })}
         </div>
       </div>
 

@@ -209,6 +209,7 @@ interface PlanEditorDialogProps {
     keywords: string[];
     repos: string[];
     domains: string[];
+    daily_target_ms?: number | null;
   }) => Promise<void>;
   onClose: () => void;
 }
@@ -225,6 +226,7 @@ export function PlanEditorDialog({ open, initialPlan, onSave, onClose }: PlanEdi
   const [description, setDescription] = useState("");
   const [keywordsText, setKeywordsText] = useState("");
   const [sourcesText, setSourcesText] = useState("");
+  const [dailyTargetMinText, setDailyTargetMinText] = useState("");
   const [saving, setSaving] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
 
@@ -234,6 +236,11 @@ export function PlanEditorDialog({ open, initialPlan, onSave, onClose }: PlanEdi
     setDescription(initialPlan?.description ?? "");
     setKeywordsText((initialPlan?.keywords ?? []).join(", "));
     setSourcesText([...(initialPlan?.repos ?? []), ...(initialPlan?.domains ?? [])].join(", "));
+    setDailyTargetMinText(
+      initialPlan?.daily_target_ms && initialPlan.daily_target_ms > 0
+        ? String(Math.round(initialPlan.daily_target_ms / 60_000))
+        : ""
+    );
     setSaving(false);
     window.requestAnimationFrame(() => nameRef.current?.focus());
   }, [open, initialPlan]);
@@ -262,6 +269,11 @@ export function PlanEditorDialog({ open, initialPlan, onSave, onClose }: PlanEdi
     const sourceParts = splitCsv(sourcesText);
     const repos = sourceParts.filter((p) => !p.includes("."));
     const domains = sourceParts.filter((p) => p.includes("."));
+    const parsedMins = Number(dailyTargetMinText.trim());
+    const daily_target_ms =
+      dailyTargetMinText.trim() !== "" && Number.isFinite(parsedMins) && parsedMins > 0
+        ? Math.round(parsedMins) * 60_000
+        : null;
     setSaving(true);
     void onSave({
       ...(initialPlan ? { id: initialPlan.id } : {}),
@@ -270,6 +282,7 @@ export function PlanEditorDialog({ open, initialPlan, onSave, onClose }: PlanEdi
       keywords: splitCsv(keywordsText),
       repos,
       domains,
+      daily_target_ms,
     }).finally(() => setSaving(false));
   };
 
@@ -340,6 +353,19 @@ export function PlanEditorDialog({ open, initialPlan, onSave, onClose }: PlanEdi
               />
             </label>
           </div>
+
+          <label className="koma-field">
+            <span>每日参考投入（分钟，可选）</span>
+            <input
+              type="number"
+              min={0}
+              max={1440}
+              step={15}
+              placeholder="例如：120（即 2 小时），留空则不设目标"
+              value={dailyTargetMinText}
+              onChange={(e) => setDailyTargetMinText(e.target.value)}
+            />
+          </label>
 
           <div className="koma-modal-actions">
             <button type="button" className="act-btn" onClick={onClose}>

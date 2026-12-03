@@ -1,7 +1,15 @@
 import type { DesktopDockMode, WidgetConceptId } from "../components/widgets/types";
 
+interface TauriEventPayload<T> {
+  event: string;
+  id: number;
+  payload: T;
+}
+
 interface TauriInternals {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  transformCallback?: <T = unknown>(callback: (response: T) => void, once?: boolean) => number;
+  unregisterCallback?: (id: number) => void;
 }
 
 declare global {
@@ -23,6 +31,42 @@ export async function tauriInvoke<T>(
     throw new Error(`Tauri runtime unavailable for command: ${cmd}`);
   }
   return internals.invoke<T>(cmd, args);
+}
+
+/**
+ * Subscribe to a Tauri v2 backend event without requiring @tauri-apps/api.
+ * Returns an async unlisten function; safely no-ops outside Tauri runtime.
+ */
+export async function tauriListen<T = unknown>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  const internals = window.__TAURI_INTERNALS__;
+  if (!internals?.transformCallback) {
+    return () => {};
+  }
+  const callbackId = internals.transformCallback<TauriEventPayload<T>>((evt) => {
+    handler(evt?.payload as T);
+  });
+  try {
+    const eventId = await internals.invoke<number>("plugin:event|listen", {
+      event,
+      target: { kind: "Any" },
+      handler: callbackId,
+    });
+    return () => {
+      void internals
+        .invoke<void>("plugin:event|unlisten", { event, eventId })
+        .catch(() => {});
+      internals.unregisterCallback?.(callbackId);
+    };
+  } catch {
+    internals.unregisterCallback?.(callbackId);
+    return () => {};
+  }
 }
 
 export interface UpdateInfo {

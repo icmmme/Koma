@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import { Copy, Minus, MoreHorizontal, Pencil, Plus, Square, Trash2, X } from "lucide-react";
+import {
+  Copy,
+  FileSpreadsheet,
+  FileText,
+  Minus,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
 import { bridge } from "./api/bridge";
-import { desktopApi } from "./api/tauri";
+import { desktopApi, isTauriRuntime, tauriListen } from "./api/tauri";
 import { DesktopWidgetWindow } from "./components/widgets/DesktopWidgetWindow";
 import {
   loadSavedDockMode,
@@ -61,6 +72,7 @@ interface ConfirmOverlayState {
 export function App() {
   const windowKind = getWindowKind();
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [activeNav, setActiveNav] = useState<LedgerNavId>("all");
   const [viewMode, setViewMode] = useState<"list" | "timeline">("list");
   const [indexOpen, setIndexOpen] = useState(false);
@@ -77,14 +89,32 @@ export function App() {
     plan: null,
   });
   const toastTimerRef = useRef<number | null>(null);
+  const selectedDateRef = useRef<string | null>(selectedDate);
 
   useEffect(() => {
-    void bridge.getSnapshot().then(setSnapshot);
-    if (!desktopApi.isDesktop()) return;
+    selectedDateRef.current = selectedDate;
+    void bridge.getSnapshot(selectedDate).then(setSnapshot);
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void tauriListen("ledger-updated", () => {
+      if (!active) return;
+      void bridge.getSnapshot(selectedDateRef.current).then(setSnapshot);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
     const timer = window.setInterval(() => {
-      void bridge.getSnapshot().then(setSnapshot);
-    }, 5_000);
-    return () => window.clearInterval(timer);
+      void bridge.getSnapshot(selectedDateRef.current).then(setSnapshot);
+    }, 30_000);
+    return () => {
+      active = false;
+      unlisten?.();
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -220,6 +250,7 @@ export function App() {
       keywords: string[];
       repos: string[];
       domains: string[];
+      daily_target_ms?: number | null;
     }) => {
       const next = payload.id
         ? await bridge.updatePlan({
@@ -229,6 +260,7 @@ export function App() {
             keywords: payload.keywords,
             repos: payload.repos,
             domains: payload.domains,
+            daily_target_ms: payload.daily_target_ms ?? null,
           })
         : await bridge.addPlan({
             name: payload.name,
@@ -236,12 +268,75 @@ export function App() {
             keywords: payload.keywords,
             repos: payload.repos,
             domains: payload.domains,
+            daily_target_ms: payload.daily_target_ms ?? null,
           });
       setSnapshot(next);
       setPlanEditorState({ open: false, plan: null });
       showToast(payload.id ? `已更新目标「${payload.name}」` : `已新建目标「${payload.name}」`, null);
     },
     [showToast]
+  );
+
+  const handleExportLedger = useCallback(
+    (format: "markdown" | "csv") => {
+      const dateLabel = selectedDate ?? snapshot?.summary.date ?? "today";
+      void bridge
+        .exportDayLedger(selectedDate, format)
+        .then((content) => {
+          const ext = format === "markdown" ? "md" : "csv";
+          const mime =
+            format === "markdown" ? "text/markdown;charset=utf-8" : "text/csv;charset=utf-8";
+          const blob = new Blob([content], { type: mime });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `koma-${dateLabel}.${ext}`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          if (navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(content).catch(() => {});
+          }
+          showToast(
+            format === "markdown"
+              ? `已导出 ${dateLabel} Markdown 日报（同时复制到剪贴板）`
+              : `已导出 ${dateLabel} CSV 明细`,
+            null
+          );
+        })
+        .catch(() => {
+          showToast("导出失败，请稍后重试", null);
+        });
+    },
+    [selectedDate, snapshot?.summary.date, showToast]
+  );
+
+  const openExportMenu = useCallback(
+    (x: number, y: number) => {
+      setMenuState({
+        x,
+        y,
+        items: [
+          { type: "label", text: "导出当日账本" },
+          {
+            type: "item",
+            id: "export-md",
+            label: "导出 Markdown 日报",
+            icon: <FileText size={13.5} />,
+            onSelect: () => handleExportLedger("markdown"),
+          },
+          {
+            type: "item",
+            id: "export-csv",
+            label: "导出 CSV 明细",
+            icon: <FileSpreadsheet size={13.5} />,
+            onSelect: () => handleExportLedger("csv"),
+          },
+        ],
+      });
+    },
+    [handleExportLedger]
   );
 
   const requestDeleteBlock = useCallback(
@@ -362,8 +457,15 @@ export function App() {
   const isDarkroom = Boolean((snapshot?.widget.darkroom_remaining_ms ?? 0) > 0);
   const handleToggleDarkroom = useCallback(() => {
     const mins = isDarkroom ? 0 : 15;
-    void bridge.setDarkroomTimer(mins).then(() => bridge.getSnapshot().then(setSnapshot));
+    void bridge
+      .setDarkroomTimer(mins)
+      .then(() => bridge.getSnapshot(selectedDateRef.current).then(setSnapshot));
   }, [isDarkroom]);
+
+  const handleSelectDate = useCallback((nextDate: string | null) => {
+    setSelectedDate(nextDate);
+    setExpandedKey(null);
+  }, []);
 
   // Focus-scoped keyboard shortcuts (matching V4 spec strictly)
   useEffect(() => {
@@ -635,9 +737,11 @@ export function App() {
           <div className="nav-group">
             {snapshot.plans.map((p) => {
               const pct =
-                snapshot.summary.total_ms > 0
-                  ? Math.round((p.today_ms / snapshot.summary.total_ms) * 100)
-                  : 0;
+                p.daily_target_ms && p.daily_target_ms > 0
+                  ? Math.min(100, Math.round((p.today_ms / p.daily_target_ms) * 100))
+                  : snapshot.summary.total_ms > 0
+                    ? Math.round((p.today_ms / snapshot.summary.total_ms) * 100)
+                    : 0;
               const color = planColor(p.id, snapshot.plans);
               return (
                 <div
@@ -722,9 +826,8 @@ export function App() {
             >
               <span className="nav-left">
                 <span className="nav-icon">◎</span>
-                <span>外发与隐私</span>
+                <span>偏好设置</span>
               </span>
-              <span className="nav-right">{snapshot.outbound_logs.length} 次外发</span>
             </button>
           </div>
 
@@ -782,6 +885,12 @@ export function App() {
                 dockMode={dockMode}
                 onSelectDockMode={handleSelectDockMode}
                 onSavePrivacy={(partial) => bridge.savePrivacySettings(partial).then(setSnapshot)}
+                onSaveApiKey={(kind, apiKey) =>
+                  bridge.saveModelApiKey(kind, apiKey).then(setSnapshot)
+                }
+                onRunAiClassifyNow={() =>
+                  bridge.runAiClassifyNow(selectedDate).then(setSnapshot)
+                }
                 onToast={(msg, undo) => showToast(msg, undo ?? null)}
                 onOpenMenu={() => setNavOpen((v) => !v)}
                 navOpen={navOpen}
@@ -790,6 +899,9 @@ export function App() {
               <TodayLedgerView
                 snapshot={snapshot}
                 activeNav={activeNav}
+                selectedDate={selectedDate}
+                onSelectDate={handleSelectDate}
+                onOpenExportMenu={openExportMenu}
                 viewMode={viewMode}
                 onViewModeChange={setViewMode}
                 indexOpen={indexOpen}

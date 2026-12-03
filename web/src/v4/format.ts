@@ -19,6 +19,7 @@ export interface BlockMeta {
   catLabel: string;
   app: string;
   title: string;
+  summary: string | null;
   evidence: string;
   status: "unidentified" | "blacklisted" | "tentative" | "final";
   isUserCorrected: boolean;
@@ -61,6 +62,31 @@ export function formatCnDate(isoDate: string): { short: string; weekday: string;
   return { short, weekday, title: `${short}` };
 }
 
+export function todayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(y || 2026, (m || 1) - 1, (d || 1) + deltaDays);
+  const ny = dt.getFullYear();
+  const nm = String(dt.getMonth() + 1).padStart(2, "0");
+  const nd = String(dt.getDate()).padStart(2, "0");
+  return `${ny}-${nm}-${nd}`;
+}
+
+export function recentDatesIso(anchorIso: string, count = 7): string[] {
+  const out: string[] = [];
+  for (let i = count - 1; i >= 0; i -= 1) {
+    out.push(shiftIsoDate(anchorIso, -i));
+  }
+  return out;
+}
+
 export function planColor(catId: string, plans: PlanDto[]): string {
   if (catId === "unidentified" || catId === "category:未识别") return "var(--amber)";
   if (catId === "blacklisted" || catId === "category:仅计时（黑名单）") return "var(--slate)";
@@ -93,12 +119,15 @@ export function blockPrimaryMeta(
       catLabel: "仅计时（黑名单）",
       app,
       title: "黑名单隐私时段（仅记录时长）",
+      summary: null,
       evidence: "命中本地隐私黑名单或处于仅计时状态，未采集窗口标题与内容。",
       status: "blacklisted",
       isUserCorrected: false,
       isEditable: false,
     };
   }
+
+  const summary = primary?.summary?.trim() || null;
 
   const isUnidentified =
     Boolean(block.unidentified) || !primary || primary.plan_id === "unidentified";
@@ -107,7 +136,8 @@ export function blockPrimaryMeta(
       catId: "unidentified",
       catLabel: "待归类",
       app,
-      title: matchedAct?.detail ?? primary?.evidence ?? "未匹配规则活动",
+      title: matchedAct?.detail ?? summary ?? primary?.evidence ?? "未匹配规则活动",
+      summary,
       evidence: primary?.evidence ?? "规则置信度不足，等待你确认或归类。",
       status: "unidentified",
       isUserCorrected: false,
@@ -115,11 +145,15 @@ export function blockPrimaryMeta(
     };
   }
 
+  const rawTitle = matchedAct?.detail?.trim() || "";
+  const isGenericTitle = !rawTitle || rawTitle === primary.plan_name || rawTitle === app;
+
   return {
     catId: primary.plan_id,
     catLabel: primary.plan_name,
     app,
-    title: matchedAct?.detail ?? primary.plan_name,
+    title: isGenericTitle && summary ? summary : rawTitle || primary.plan_name,
+    summary,
     evidence: primary.evidence,
     status: primary.status,
     isUserCorrected: primary.source === "user_correction",

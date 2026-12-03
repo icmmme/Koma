@@ -30,6 +30,7 @@ export interface AttributionDto {
   source: AttributionSource;
   confidence: number;
   evidence: string;
+  summary?: string | null;
 }
 
 export interface InterleaveTagDto {
@@ -60,6 +61,7 @@ export interface PlanDto {
   domains: string[];
   today_ms: number;
   total_ms: number;
+  daily_target_ms?: number | null;
 }
 
 export interface TodoDto {
@@ -120,6 +122,11 @@ export interface PrivacySettingsDto {
   vision_model_base_url: string;
   vision_model_name: string;
   retention_days: number;
+  ai_descriptions_enabled?: boolean;
+  has_text_api_key?: boolean;
+  text_api_key_hint?: string;
+  has_vision_api_key?: boolean;
+  vision_api_key_hint?: string;
 }
 
 export interface WidgetStateDto {
