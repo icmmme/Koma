@@ -1835,9 +1835,6 @@ pub fn run() {
                 }
             });
 
-            // Periodic 15-minute background AI classification (no-op in local_only mode).
-            ai_worker::spawn_ai_worker(handle.clone());
-
             // Non-blocking background cloud heartbeat & activity sync (no-op unless enabled).
             cloud_sync::spawn_cloud_sync_worker(handle.clone());
 

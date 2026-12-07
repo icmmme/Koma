@@ -28,9 +28,9 @@
 .overview-summary > * {
   display: grid;
   align-content: start;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  padding: 20px 24px;
+  padding: 16px 20px;
 }
 
 .overview-summary > * + * {
@@ -51,17 +51,17 @@
 
 .overview-summary span {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .overview-summary p {
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.45;
 }
 
 .overview-summary strong {
-  font-size: clamp(22px, 2.2vw, 30px);
+  font-size: clamp(20px, 1.8vw, 24px);
   font-weight: 650;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -79,7 +79,7 @@
 }
 
 .overview-section {
-  margin-top: 26px;
+  margin-top: 20px;
   min-width: 0;
 }
 
@@ -88,11 +88,11 @@
   justify-content: space-between;
   align-items: baseline;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .overview-section-heading h2 {
-  font-size: 15.5px;
+  font-size: 14px;
   font-weight: 650;
   line-height: 1.3;
   color: var(--text);
@@ -100,20 +100,20 @@
 
 .overview-section-heading span {
   color: var(--faint);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .overview-device-grid {
   display: grid;
-  --card-gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(max(176px, calc((100% - 4 * var(--card-gap)) / 5)), 1fr));
+  --card-gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(max(164px, calc((100% - 4 * var(--card-gap)) / 5)), 1fr));
   gap: var(--card-gap);
 }
 
 .overview-health-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .overview-card {
@@ -125,12 +125,12 @@
 
 .overview-device-card {
   text-align: start;
-  padding: 15px 16px;
+  padding: 12px 14px;
   min-width: 0;
-  min-height: 132px;
+  min-height: 108px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
@@ -178,7 +178,7 @@
 }
 
 .overview-device-card strong {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 650;
   overflow-wrap: anywhere;
   color: var(--text);
@@ -189,32 +189,32 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .overview-device-foot {
   margin-top: auto;
-  padding-top: 12px;
+  padding-top: 8px;
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
 
 .overview-health-card {
   min-width: 0;
-  padding: 16px 18px;
+  padding: 13px 15px;
 }
 
 .overview-health-card dt {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.4;
 }
 
 .overview-health-card .overview-metric-value {
-  margin: 7px 0 8px;
-  font-size: clamp(20px, 1.9vw, 26px);
+  margin: 5px 0 6px;
+  font-size: clamp(18px, 1.6vw, 22px);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
@@ -235,7 +235,7 @@
   display: grid;
   gap: 2px;
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
@@ -243,12 +243,12 @@
 .overview-detail-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
-  gap: 22px;
+  gap: 18px;
 }
 
 .overview-activity-card,
 .overview-breakdown {
-  padding: 18px 20px;
+  padding: 14px 16px;
 }
 
 .overview-activity-tools {
@@ -256,7 +256,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding-bottom: 16px;
+  padding-bottom: 12px;
 }
 
 .overview-inline-date,
@@ -265,9 +265,9 @@
   color: var(--text);
   background: var(--card-bg);
   border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  min-height: 36px;
-  font-size: 13px;
+  border-radius: 8px;
+  min-height: 32px;
+  font-size: 12px;
 }
 
 .overview-inline-date {
@@ -370,12 +370,12 @@
 .overview-activity-list li > div {
   min-width: 0;
   display: grid;
-  gap: 3px;
-  padding-bottom: 16px;
+  gap: 2px;
+  padding-bottom: 12px;
 }
 
 .overview-activity-list strong {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -385,7 +385,7 @@
 
 .overview-activity-list li > div > span {
   color: var(--faint);
-  font-size: 12px;
+  font-size: 11.5px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -393,7 +393,7 @@
 
 .overview-breakdown ul {
   display: grid;
-  gap: 15px;
+  gap: 12px;
 }
 
 .overview-breakdown li > div {
@@ -404,13 +404,13 @@
 }
 
 .overview-breakdown li span {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .overview-breakdown li strong {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--muted);
   white-space: nowrap;

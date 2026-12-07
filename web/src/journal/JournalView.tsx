@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
-  Activity, ArrowDownToLine, ArrowRight, CalendarDays, ChevronLeft, ChevronRight,
+  Activity, ArrowDownToLine, CalendarDays, ChevronLeft, ChevronRight,
   Clock3, HeartPulse, Laptop, MapPin, Menu, Monitor, Moon, Smartphone, Tablet, X,
 } from "lucide-react";
-import type { AppSnapshot } from "../types/ledger";
+import type { AppSnapshot, PrivacySettingsDto } from "../types/ledger";
 import type { HealthSummaryDto, MonitorDayDto } from "../types/monitor";
 import { bridge } from "../api/bridge";
 import { fetchMonitorBundle, loadSavedCloudUrl, saveCloudUrl } from "../api/monitor";
 import { isTauriRuntime } from "../api/tauri";
 import { shiftIsoDate } from "../v4/format";
+import { JournalDataPanel } from "./JournalDataPanel";
 import { JournalOverview } from "./JournalOverview";
 import {
   appBreakdown, dateInZone, demoJournal, deviceDisplayName, durationLabel, hourLabel, hours, isActivityDevice, journalClock, journalEntries,
@@ -382,11 +383,17 @@ const sectionNames: Record<JournalSection, string> = {
 };
 
 export function JournalView({
-  snapshot, section, selectedDate, onDate, onOpenMenu, navOpen, onNavigate, onSettings,
+  snapshot, section, selectedDate, onDate, onOpenMenu, navOpen, onNavigate,
+  onSavePrivacy, onSaveApiKey, onTriggerCloudSyncNow, onOpenDataFolder, onToast,
 }: {
   snapshot: AppSnapshot; section: JournalSection; selectedDate: string | null;
   onDate: (date: string | null) => void; onOpenMenu: () => void; navOpen: boolean;
-  onNavigate: (section: JournalSection) => void; onSettings: () => void;
+  onNavigate: (section: JournalSection) => void;
+  onSavePrivacy: (partial: Partial<PrivacySettingsDto>) => Promise<void>;
+  onSaveApiKey: (kind: "text" | "vision" | "cloud_sync", apiKey: string) => Promise<void>;
+  onTriggerCloudSyncNow: () => Promise<{ ok: boolean; synced_segments: number; message: string }>;
+  onOpenDataFolder: () => void;
+  onToast: (msg: string) => void;
 }) {
   const desktop = isTauriRuntime();
   const [configuredOrigin, setConfiguredOrigin] = useState(loadSavedCloudUrl);
@@ -517,20 +524,17 @@ export function JournalView({
       )}
       {section === "health" && bundle && <HealthPanel health={bundle.day.health} clock={clock} expanded />}
       {section === "data" && (
-        <div className="journal-data">
-          <section>
-            <h2>记录范围</h2>
-            <p>{stats?.span_days ? `${stats.first_date} 至 ${stats.last_date}` : "暂无可显示的记录范围"}</p>
-            <button type="button" className="journal-text-button" onClick={onSettings}>管理保存策略 <ArrowRight size={15} /></button>
-          </section>
-          <section>
-            <h2>监测服务</h2>
-            <form key={origin} onSubmit={configureService}>
-              <label>服务地址<input type="url" name="origin" defaultValue={origin} placeholder="https://…" /></label>
-              <button type="submit">保存</button>
-            </form>
-          </section>
-        </div>
+        <JournalDataPanel
+          snapshot={snapshot}
+          stats={stats}
+          origin={origin}
+          onSaveOrigin={configureService}
+          onSavePrivacy={onSavePrivacy}
+          onSaveApiKey={onSaveApiKey}
+          onTriggerCloudSyncNow={onTriggerCloudSyncNow}
+          onOpenDataFolder={onOpenDataFolder}
+          onToast={onToast}
+        />
       )}
     </div>
   );

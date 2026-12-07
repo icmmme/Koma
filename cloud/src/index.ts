@@ -115,6 +115,26 @@ export default {
       }
 
       // Public read-only redacted endpoints
+      if (request.method === "GET" && path === "/api/public/geo") {
+        const cf = (
+          request as Request & {
+            cf?: { city?: string; region?: string; country?: string; timezone?: string };
+          }
+        ).cf;
+        const zone = (cf?.timezone || tz || "Asia/Shanghai").trim();
+        const area = zone.split("/")[0]?.replaceAll("_", " ") || "Asia";
+        const city = (cf?.city || zone.split("/")[1] || cf?.region || cf?.country || "Shanghai")
+          .trim()
+          .replaceAll("_", " ");
+        return respond({
+          area,
+          city,
+          country: cf?.country ?? null,
+          timezone: zone,
+          label: `${area} / ${city}`,
+        });
+      }
+
       if (request.method === "GET" && path === "/api/public/overview") {
         const rawDate = url.searchParams.get("date");
         if (rawDate && !isValidDateIso(rawDate)) {
