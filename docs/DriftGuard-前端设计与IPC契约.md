@@ -73,7 +73,7 @@ export interface AppSnapshot {
 
 - **`ledger-updated`**：所有写账、目标/待办变更、设置/密钥保存、暗房计时切换以及定时/手动 AI 归类完成后，Rust 端均会发送 `app.emit("ledger-updated", ())`。前端通过零依赖封装 `tauriListen("ledger-updated", ...)` 立即按当前 `selectedDate` 刷新快照，后台兜底轮询周期放宽至 `30s`。
 
-### 4.3 已注册的全部 27 个 Tauri Commands
+### 4.3 已注册的全部 31 个 Tauri Commands
 
 | 类别 | Command | 主要入参 | 返回 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -87,9 +87,13 @@ export interface AppSnapshot {
 | | `submit_correction` | `{ blockKey?, blockKeys?, planId }` | `AppSnapshotDto` | 写入用户手动修正并返回最新快照 |
 | | `delete_block` | `{ blockKey, startUtcMs, endUtcMs }` | `AppSnapshotDto` | 彻底删除单段活动记录并同步扣减当日总时长 |
 | | `blacklist_rule_cache` | `{ featureKey }` | `AppSnapshotDto` | 拉黑误学缓存规则 |
-| | `save_privacy_settings` | `{ partial }` | `AppSnapshotDto` | 持久化 AI 模式、黑名单、保留时长、模型地址与 `ai_descriptions_enabled` |
-| | `save_model_api_key` | `{ kind, apiKey }` | `AppSnapshotDto` | 通过 Windows DPAPI 加密保存或清除 `"text"` / `"vision"` 模型 API Key（仅回传掩码提示） |
+| | `save_privacy_settings` | `{ partial }` | `AppSnapshotDto` | 持久化归类方式、隐私排除、保留时长、空闲超时、开机自启与模型配置 |
+| | `save_model_api_key` | `{ kind, apiKey }` | `AppSnapshotDto` | 通过 Windows DPAPI 加密保存或清除 `"text"` / `"vision"` 模型 API Key 或 `"cloud_sync"` 写入 Token（仅回传掩码提示） |
+| | `open_data_folder` | — | `void` | 在系统文件管理器中打开本地数据目录 |
+| | `purge_history_details_now` | — | `AppSnapshotDto` | 立即抹除历史窗口标题与原始事件明细（保留每日汇总与目标累计） |
 | | `run_ai_classify_now` | `{ date?: string \| null }` | `AppSnapshotDto` | 立即对指定日期（默认今天）待归类时段执行一次 AI 补充归类并落库 |
+| | `trigger_cloud_sync_now` | — | `CloudSyncResultDto` | 立即向已配置的云端 Worker 异步上报一次设备电量/心跳及今日脱敏活动明细 |
+| | `fetch_cloud_monitor_bundle` | `{ date?: string \| null }` | `MonitorBundle` | 使用本机 DPAPI 加密凭证从已配置云端 Worker 拉取跨设备完整概览与当日明细 |
 | | `set_darkroom_timer` | `{ minutes }` | `u64` | 开启或取消临时「仅计时」时段 |
 | **窗口控制** | `open_main_panel` | — | `void` | 按需创建并聚焦无边框主面板 |
 | | `set_widget_dock_mode` | `{ mode, width, height }` | `void` | 切换浮窗形态并重定位 |

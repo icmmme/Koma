@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, MoreHorizontal, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
 import type { AppSnapshot, BuiltBlockDto, PlanDto } from "../types/ledger";
 import {
   blockPrimaryMeta,
@@ -21,7 +21,6 @@ interface TodayLedgerViewProps {
   activeNav: LedgerNavId;
   selectedDate: string | null;
   onSelectDate: (date: string | null) => void;
-  onOpenExportMenu: (x: number, y: number) => void;
   viewMode: "list" | "timeline";
   onViewModeChange: (mode: "list" | "timeline") => void;
   indexOpen: boolean;
@@ -33,6 +32,7 @@ interface TodayLedgerViewProps {
   onRequestDeleteBlock: (block: BuiltBlockDto) => void;
   onOpenBlockMenu: (block: BuiltBlockDto, x: number, y: number) => void;
   onOpenPlanMenu: (plan: PlanDto, x: number, y: number) => void;
+  onRunAiClassifyNow?: () => Promise<void>;
   onOpenMenu: () => void;
   navOpen: boolean;
 }
@@ -77,7 +77,6 @@ export function TodayLedgerView({
   activeNav,
   selectedDate,
   onSelectDate,
-  onOpenExportMenu,
   viewMode,
   onViewModeChange,
   indexOpen,
@@ -89,10 +88,12 @@ export function TodayLedgerView({
   onRequestDeleteBlock,
   onOpenBlockMenu,
   onOpenPlanMenu,
+  onRunAiClassifyNow,
   onOpenMenu,
   navOpen,
 }: TodayLedgerViewProps) {
   const [flashKey, setFlashKey] = useState<string | null>(null);
+  const [runningAi, setRunningAi] = useState(false);
 
   useEffect(() => {
     if (!flashKey) return;
@@ -746,19 +747,23 @@ export function TodayLedgerView({
               </button>
             </div>
           ) : null}
-          <button
-            type="button"
-            className="act-btn head-export-btn"
-            aria-label="导出当日账本"
-            title="导出 Markdown 日报或 CSV 明细"
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              onOpenExportMenu(rect.right, rect.bottom + 6);
-            }}
-          >
-            <Download size={13} />
-            <span>导出</span>
-          </button>
+          {activeNav === "unclassified" &&
+          snapshot.settings.outbound_level !== "local_only" &&
+          scopedBlocks.length > 0 &&
+          onRunAiClassifyNow ? (
+            <button
+              type="button"
+              className="act-btn"
+              disabled={runningAi}
+              onClick={() => {
+                setRunningAi(true);
+                void onRunAiClassifyNow().finally(() => setRunningAi(false));
+              }}
+            >
+              <Sparkles size={13} />
+              <span>{runningAi ? "整理中..." : "立即整理"}</span>
+            </button>
+          ) : null}
           {activePlan ? (
             <button
               type="button"

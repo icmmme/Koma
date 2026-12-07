@@ -1,0 +1,81 @@
+package com.koma.monitor;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+
+public final class Prefs {
+    private static final String FILE = "koma_monitor_prefs";
+    public static final String DEFAULT_CLOUD_URL = "https://koma-monitor-api.koma-mmk.workers.dev";
+
+    private final SharedPreferences sp;
+
+    public Prefs(Context context) {
+        this.sp = context.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
+
+    public static String defaultDeviceName() {
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+        return model.isEmpty() ? "我的手机" : model;
+    }
+
+    public static String defaultDeviceId() {
+        String raw = Build.MODEL != null ? Build.MODEL.trim().toLowerCase() : "";
+        String slug = raw.replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+        if (slug.isEmpty()) return "android-main";
+        String id = "android-" + slug;
+        return id.length() > 48 ? id.substring(0, 48) : id;
+    }
+
+    public String getCloudUrl() {
+        String v = sp.getString("cloud_url", DEFAULT_CLOUD_URL);
+        return v == null || v.trim().isEmpty() ? DEFAULT_CLOUD_URL : v.trim().replaceAll("/+$", "");
+    }
+
+    public String getDeviceName() {
+        String v = sp.getString("device_name", "");
+        return v == null || v.trim().isEmpty() ? defaultDeviceName() : v.trim();
+    }
+
+    public String getDeviceId() {
+        String v = sp.getString("device_id", "");
+        return v == null || v.trim().isEmpty() ? defaultDeviceId() : v.trim();
+    }
+
+    public String getToken() {
+        String v = sp.getString("ingest_token", "");
+        return v == null ? "" : v.trim();
+    }
+
+    public boolean isLocationEnabled() {
+        return sp.getBoolean("location_enabled", false);
+    }
+
+    public boolean isServiceEnabled() {
+        return sp.getBoolean("service_enabled", false);
+    }
+
+    public String getLastSyncText() {
+        return sp.getString("last_sync_text", "尚未同步");
+    }
+
+    public void saveConfig(String url, String name, String id, String token, boolean locationEnabled) {
+        SharedPreferences.Editor ed = sp.edit();
+        ed.putString("cloud_url", url.trim().replaceAll("/+$", ""));
+        ed.putString("device_name", name.trim());
+        ed.putString("device_id", id.trim());
+        if (!token.trim().isEmpty()) {
+            ed.putString("ingest_token", token.trim());
+        }
+        ed.putBoolean("location_enabled", locationEnabled);
+        ed.apply();
+    }
+
+    public void setServiceEnabled(boolean enabled) {
+        sp.edit().putBoolean("service_enabled", enabled).apply();
+    }
+
+    public void setLastSyncText(String text) {
+        sp.edit().putString("last_sync_text", text).apply();
+    }
+}

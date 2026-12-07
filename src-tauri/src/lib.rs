@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod ai_worker;
+mod cloud_sync;
 mod export;
 mod ledger_days;
 #[cfg(test)]
@@ -238,7 +239,7 @@ fn save_widget_pos(path: &Path, pos: SavedWidgetPos) {
 
 pub(crate) struct DesktopState {
     blacklist: tokio::sync::watch::Sender<BlacklistSettings>,
-    live_state: tokio::sync::watch::Receiver<Option<LiveActivityState>>,
+    pub(crate) live_state: tokio::sync::watch::Receiver<Option<LiveActivityState>>,
     history: Mutex<ledger_days::History>,
     storage: Mutex<Storage>,
     db_path: PathBuf,
@@ -269,7 +270,7 @@ impl DesktopState {
         self.settings.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    fn darkroom_remaining_ms(&self, now_utc_ms: i64) -> u64 {
+    pub(crate) fn darkroom_remaining_ms(&self, now_utc_ms: i64) -> u64 {
         let until = self.darkroom_until_utc_ms.load(Ordering::SeqCst);
         if until > now_utc_ms {
             u64::try_from(until.saturating_sub(now_utc_ms)).unwrap_or(0)
@@ -1305,6 +1306,7 @@ fn update_privacy_settings(
     state: &DesktopState,
     partial: PrivacySettingsPatch,
 ) -> Result<(), String> {
+    let startup_toggle = partial.launch_at_startup;
     let retention_to_purge = {
         let mut saved = state
             .settings
@@ -1323,6 +1325,12 @@ fn update_privacy_settings(
             None
         }
     };
+    #[cfg(not(test))]
+    if let Some(enabled) = startup_toggle {
+        settings::sync_launch_at_startup(enabled)?;
+    }
+    #[cfg(test)]
+    let _ = startup_toggle;
     state.publish_effective_blacklist(now_utc_and_mono().0.as_i64());
     if let Some(retention_days) = retention_to_purge {
         materialize_and_purge_for_date(
@@ -1350,6 +1358,10 @@ fn update_model_api_key(state: &DesktopState, kind: &str, api_key: &str) -> Resu
             saved.has_vision_api_key = has_key;
             saved.vision_api_key_hint = hint;
         }
+        "cloud_sync" => {
+            saved.has_cloud_sync_token = has_key;
+            saved.cloud_sync_token_hint = hint;
+        }
         _ => return Err(format!("unsupported api key kind: {kind}")),
     }
     Ok(())
@@ -1368,6 +1380,35 @@ fn save_model_api_key(
 }
 
 #[tauri::command]
+fn open_data_folder(state: State<'_, DesktopState>) -> Result<(), String> {
+    let dir = state
+        .db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "data folder unavailable".to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("create data folder: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("open data folder: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn purge_history_details_now(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshotDto, String> {
+    let today_midnight = ledger_days::midnight(Local::now().date_naive())?;
+    materialize_and_purge_at_cutoff(&state.db_path, &state.rules, 1, today_midnight)?;
+    emit_ledger_updated(&app);
+    build_snapshot(&state)
+}
+
+#[tauri::command]
 async fn run_ai_classify_now(
     app: AppHandle,
     state: State<'_, DesktopState>,
@@ -1377,6 +1418,21 @@ async fn run_ai_classify_now(
     let _classified = ai_worker::classify_blocks_for_date(&state, target_date).await?;
     emit_ledger_updated(&app);
     snapshot_for_date(&state, target_date)
+}
+
+#[tauri::command]
+async fn trigger_cloud_sync_now(
+    state: State<'_, DesktopState>,
+) -> Result<cloud_sync::CloudSyncResultDto, String> {
+    cloud_sync::trigger_cloud_sync_now_inner(&state).await
+}
+
+#[tauri::command]
+async fn fetch_cloud_monitor_bundle(
+    state: State<'_, DesktopState>,
+    date: Option<String>,
+) -> Result<serde_json::Value, String> {
+    cloud_sync::fetch_cloud_monitor_bundle_inner(&state, date).await
 }
 
 #[tauri::command]
@@ -1712,67 +1768,18 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // Default to `top_island` fixed canvas on launch (CSS spring morphs inside without OS resize flicker)
-            if let Some(win) = app.get_webview_window("widget") {
-                position_widget_for_mode(&win, "top_island", 360.0, 124.0);
-
-                // Persist any user drag immediately when in free-floating mode
-                let move_handle = handle.clone();
-                win.on_window_event(move |event| {
-                    let tauri::WindowEvent::Moved(pos) = event else {
-                        return;
-                    };
-                    let st = move_handle.state::<DesktopState>();
-                    let is_free = st
-                        .dock_mode
-                        .lock()
-                        .map(|g| g.as_str() == "free")
-                        .unwrap_or(true);
-                    if !is_free {
-                        return;
-                    }
-                    let Some(w) = move_handle.get_webview_window("widget") else {
-                        return;
-                    };
-                    if w.is_visible().unwrap_or(false)
-                        && !w.is_minimized().unwrap_or(false)
-                        && is_valid_widget_pos(&w, pos.x, pos.y)
-                    {
-                        save_widget_pos(&st.pos_path, SavedWidgetPos { x: pos.x, y: pos.y });
-                    }
-                });
-            }
-
             // Build system tray menu
-            let i_toggle =
-                MenuItem::with_id(app, "toggle", "显示 / 隐藏浮窗 (Alt+D)", true, None::<&str>)?;
             let i_main = MenuItem::with_id(app, "open_main", "打开主面板", true, None::<&str>)?;
             let i_darkroom =
                 MenuItem::with_id(app, "darkroom_15m", "仅计时 15 分钟", true, None::<&str>)?;
-            let i_top = MenuItem::with_id(app, "dock_top", "浮窗：顶部灵动岛", true, None::<&str>)?;
-            let i_free = MenuItem::with_id(app, "dock_free", "浮窗：桌面小块", true, None::<&str>)?;
-            let i_hotkey =
-                MenuItem::with_id(app, "dock_hotkey", "浮窗：仅快捷键呼出", true, None::<&str>)?;
             let i_quit = MenuItem::with_id(app, "quit", "退出 Koma", true, None::<&str>)?;
 
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &i_toggle,
-                    &i_main,
-                    &i_darkroom,
-                    &i_top,
-                    &i_free,
-                    &i_hotkey,
-                    &i_quit,
-                ],
-            )?;
+            let menu = Menu::with_items(app, &[&i_main, &i_darkroom, &i_quit])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Koma — 每一帧专注，连成一天。")
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
-                    "toggle" => toggle_widget_visibility(app_handle),
                     "open_main" => {
                         let handle = app_handle.clone();
                         tauri::async_runtime::spawn(async move {
@@ -1790,29 +1797,6 @@ pub fn run() {
                             st.set_darkroom_minutes(15, now_utc);
                         }
                     }
-                    "dock_free" | "dock_top" | "dock_hotkey" => {
-                        let mode = match event.id.as_ref() {
-                            "dock_free" => "free",
-                            "dock_hotkey" => "hotkey_only",
-                            _ => "top_island",
-                        };
-                        let st = app_handle.state::<DesktopState>();
-                        if let Ok(mut g) = st.dock_mode.lock() {
-                            *g = mode.to_string();
-                        }
-                        st.user_wants_visible
-                            .store(mode != "hotkey_only", Ordering::SeqCst);
-                        st.hidden_by_fullscreen.store(false, Ordering::SeqCst);
-                        if let Some(w) = app_handle.get_webview_window("widget") {
-                            let _ = w.unminimize();
-                            let (bw, bh) = if mode == "free" {
-                                (220.0, 124.0)
-                            } else {
-                                (360.0, 124.0)
-                            };
-                            position_widget_for_mode(&w, mode, bw, bh);
-                        }
-                    }
                     "quit" => app_handle.exit(0),
                     _ => {}
                 })
@@ -1823,7 +1807,9 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        toggle_widget_visibility(tray.app_handle());
+                        if let Err(err) = ensure_main_panel(tray.app_handle()) {
+                            warn!(%err, "failed to open main panel from tray click");
+                        }
                     }
                 });
 
@@ -1831,16 +1817,6 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon);
             }
             let _tray = tray_builder.build(app)?;
-
-            // Register global shortcut Alt+D
-            let alt_d = Shortcut::new(Some(Modifiers::ALT), Code::KeyD);
-            let _ = app
-                .global_shortcut()
-                .on_shortcut(alt_d, |app_handle, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        toggle_widget_visibility(app_handle);
-                    }
-                });
 
             // Materialize expired history into daily_plan_totals before purging raw/title details.
             let purge_handle = handle.clone();
@@ -1861,6 +1837,9 @@ pub fn run() {
 
             // Periodic 15-minute background AI classification (no-op in local_only mode).
             ai_worker::spawn_ai_worker(handle.clone());
+
+            // Non-blocking background cloud heartbeat & activity sync (no-op unless enabled).
+            cloud_sync::spawn_cloud_sync_worker(handle.clone());
 
             // Auto-hide widget during exclusive fullscreen apps/games/presentations
             spawn_fullscreen_watcher(
@@ -1885,7 +1864,11 @@ pub fn run() {
             blacklist_rule_cache,
             save_privacy_settings,
             save_model_api_key,
+            open_data_folder,
+            purge_history_details_now,
             run_ai_classify_now,
+            trigger_cloud_sync_now,
+            fetch_cloud_monitor_bundle,
             set_darkroom_timer,
             open_main_panel,
             set_widget_dock_mode,

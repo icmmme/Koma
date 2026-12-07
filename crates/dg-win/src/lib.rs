@@ -4,6 +4,7 @@
 //! (`HWND`, `HANDLE`, `HWINEVENTHOOK`, GDI handles) never leave this crate.
 
 pub mod audio;
+pub mod battery;
 pub mod collector;
 pub mod dpapi;
 pub mod foreground;
@@ -12,6 +13,7 @@ pub mod screen;
 pub mod uia;
 
 pub use audio::is_system_audio_playing;
+pub use battery::{read_battery_status, BatteryStatus};
 pub use collector::{CollectorHandle, WinCollector};
 pub use dpapi::{load_or_create_master_key, protect_bytes, unprotect_bytes, DpapiError};
 pub use foreground::{is_fullscreen_app_active, ForegroundSnapshot};

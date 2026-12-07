@@ -8,6 +8,34 @@ const fn default_true() -> bool {
     true
 }
 
+const fn default_idle_timeout_minutes() -> u32 {
+    5
+}
+
+pub fn default_cloud_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Windows 电脑".to_string())
+}
+
+pub fn default_cloud_device_id() -> String {
+    let raw = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let slug: String = raw
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "win-desktop".to_string()
+    } else {
+        format!("win-{trimmed}")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrivacySettingsDto {
     pub outbound_level: String,
@@ -18,6 +46,10 @@ pub struct PrivacySettingsDto {
     pub vision_model_base_url: String,
     pub vision_model_name: String,
     pub retention_days: u32,
+    #[serde(default = "default_idle_timeout_minutes")]
+    pub idle_timeout_minutes: u32,
+    #[serde(default)]
+    pub launch_at_startup: bool,
     #[serde(default = "default_true")]
     pub ai_descriptions_enabled: bool,
     #[serde(default)]
@@ -28,6 +60,20 @@ pub struct PrivacySettingsDto {
     pub has_vision_api_key: bool,
     #[serde(default)]
     pub vision_api_key_hint: String,
+    #[serde(default)]
+    pub cloud_sync_enabled: bool,
+    #[serde(default)]
+    pub cloud_sync_url: String,
+    #[serde(default = "default_cloud_device_id")]
+    pub cloud_device_id: String,
+    #[serde(default = "default_cloud_device_name")]
+    pub cloud_device_name: String,
+    #[serde(default = "default_true")]
+    pub cloud_include_titles: bool,
+    #[serde(default)]
+    pub has_cloud_sync_token: bool,
+    #[serde(default)]
+    pub cloud_sync_token_hint: String,
 }
 
 impl Default for PrivacySettingsDto {
@@ -50,11 +96,20 @@ impl Default for PrivacySettingsDto {
             vision_model_base_url: String::new(),
             vision_model_name: String::new(),
             retention_days: 30,
+            idle_timeout_minutes: 5,
+            launch_at_startup: false,
             ai_descriptions_enabled: true,
             has_text_api_key: false,
             text_api_key_hint: String::new(),
             has_vision_api_key: false,
             vision_api_key_hint: String::new(),
+            cloud_sync_enabled: false,
+            cloud_sync_url: String::new(),
+            cloud_device_id: default_cloud_device_id(),
+            cloud_device_name: default_cloud_device_name(),
+            cloud_include_titles: true,
+            has_cloud_sync_token: false,
+            cloud_sync_token_hint: String::new(),
         }
     }
 }
@@ -93,8 +148,32 @@ impl PrivacySettingsDto {
         if let Some(v) = partial.retention_days {
             self.retention_days = v;
         }
+        if let Some(v) = partial.idle_timeout_minutes {
+            self.idle_timeout_minutes = v;
+        }
+        if let Some(v) = partial.launch_at_startup {
+            self.launch_at_startup = v;
+        }
         if let Some(v) = partial.ai_descriptions_enabled {
             self.ai_descriptions_enabled = v;
+        }
+        if let Some(v) = partial.cloud_sync_enabled {
+            self.cloud_sync_enabled = v;
+        }
+        if let Some(v) = partial.cloud_sync_url {
+            self.cloud_sync_url = v;
+        }
+        if let Some(v) = partial.cloud_device_id {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.cloud_device_id = trimmed.to_string();
+            }
+        }
+        if let Some(v) = partial.cloud_device_name {
+            self.cloud_device_name = v;
+        }
+        if let Some(v) = partial.cloud_include_titles {
+            self.cloud_include_titles = v;
         }
     }
 }
@@ -109,10 +188,17 @@ pub struct PrivacySettingsPatch {
     pub vision_model_base_url: Option<String>,
     pub vision_model_name: Option<String>,
     pub retention_days: Option<u32>,
+    pub idle_timeout_minutes: Option<u32>,
+    pub launch_at_startup: Option<bool>,
     pub ai_descriptions_enabled: Option<bool>,
+    pub cloud_sync_enabled: Option<bool>,
+    pub cloud_sync_url: Option<String>,
+    pub cloud_device_id: Option<String>,
+    pub cloud_device_name: Option<String>,
+    pub cloud_include_titles: Option<bool>,
 }
 
-/// Persisted subset of settings stored in `settings.json` (never contains API keys or hints).
+/// Persisted subset of settings stored in `settings.json` (never contains API keys or tokens).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSettings {
     outbound_level: String,
@@ -123,8 +209,22 @@ struct PersistedSettings {
     vision_model_base_url: String,
     vision_model_name: String,
     retention_days: u32,
+    #[serde(default = "default_idle_timeout_minutes")]
+    idle_timeout_minutes: u32,
+    #[serde(default)]
+    launch_at_startup: bool,
     #[serde(default = "default_true")]
     ai_descriptions_enabled: bool,
+    #[serde(default)]
+    cloud_sync_enabled: bool,
+    #[serde(default)]
+    cloud_sync_url: String,
+    #[serde(default = "default_cloud_device_id")]
+    cloud_device_id: String,
+    #[serde(default = "default_cloud_device_name")]
+    cloud_device_name: String,
+    #[serde(default = "default_true")]
+    cloud_include_titles: bool,
 }
 
 impl From<&PrivacySettingsDto> for PersistedSettings {
@@ -138,7 +238,14 @@ impl From<&PrivacySettingsDto> for PersistedSettings {
             vision_model_base_url: dto.vision_model_base_url.clone(),
             vision_model_name: dto.vision_model_name.clone(),
             retention_days: dto.retention_days,
+            idle_timeout_minutes: dto.idle_timeout_minutes,
+            launch_at_startup: dto.launch_at_startup,
             ai_descriptions_enabled: dto.ai_descriptions_enabled,
+            cloud_sync_enabled: dto.cloud_sync_enabled,
+            cloud_sync_url: dto.cloud_sync_url.clone(),
+            cloud_device_id: dto.cloud_device_id.clone(),
+            cloud_device_name: dto.cloud_device_name.clone(),
+            cloud_include_titles: dto.cloud_include_titles,
         }
     }
 }
@@ -153,7 +260,7 @@ pub fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let file_name = path
         .file_name()
-        .and_then(|n| n.to_str())
+        .and_then(|n| n.to_string_lossy().into_owned().into())
         .ok_or_else(|| "invalid target file path".to_string())?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(".{file_name}.{}.{seq}.tmp", std::process::id());
@@ -196,6 +303,7 @@ pub fn api_key_file_path(dir: &Path, kind: &str) -> Result<PathBuf, String> {
     match kind {
         "text" => Ok(dir.join("text_api_key.dpapi")),
         "vision" => Ok(dir.join("vision_api_key.dpapi")),
+        "cloud_sync" => Ok(dir.join("cloud_sync_token.dpapi")),
         _ => Err(format!("unsupported api key kind: {kind}")),
     }
 }
@@ -258,6 +366,16 @@ pub fn refresh_api_key_hints(dir: &Path, settings: &mut PrivacySettingsDto) {
             settings.vision_api_key_hint.clear();
         }
     }
+    match load_dpapi_api_key(dir, "cloud_sync") {
+        Ok(Some(key)) => {
+            settings.has_cloud_sync_token = true;
+            settings.cloud_sync_token_hint = mask_api_key(&key);
+        }
+        _ => {
+            settings.has_cloud_sync_token = false;
+            settings.cloud_sync_token_hint.clear();
+        }
+    }
 }
 
 pub fn load_settings_file(path: &Path) -> PrivacySettingsDto {
@@ -273,11 +391,28 @@ pub fn load_settings_file(path: &Path) -> PrivacySettingsDto {
             vision_model_base_url: p.vision_model_base_url,
             vision_model_name: p.vision_model_name,
             retention_days: p.retention_days,
+            idle_timeout_minutes: p.idle_timeout_minutes,
+            launch_at_startup: p.launch_at_startup,
             ai_descriptions_enabled: p.ai_descriptions_enabled,
             has_text_api_key: false,
             text_api_key_hint: String::new(),
             has_vision_api_key: false,
             vision_api_key_hint: String::new(),
+            cloud_sync_enabled: p.cloud_sync_enabled,
+            cloud_sync_url: p.cloud_sync_url,
+            cloud_device_id: if p.cloud_device_id.trim().is_empty() {
+                default_cloud_device_id()
+            } else {
+                p.cloud_device_id
+            },
+            cloud_device_name: if p.cloud_device_name.trim().is_empty() {
+                default_cloud_device_name()
+            } else {
+                p.cloud_device_name
+            },
+            cloud_include_titles: p.cloud_include_titles,
+            has_cloud_sync_token: false,
+            cloud_sync_token_hint: String::new(),
         })
         .unwrap_or_default();
 
@@ -291,4 +426,35 @@ pub fn save_settings_file(path: &Path, settings: &PrivacySettingsDto) -> Result<
     let persisted = PersistedSettings::from(settings);
     let json = serde_json::to_vec_pretty(&persisted).map_err(|e| e.to_string())?;
     atomic_write_file(path, &json)
+}
+
+#[cfg(not(test))]
+pub fn sync_launch_at_startup(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+            let quoted = format!("\"{}\"", exe.display());
+            let status = std::process::Command::new("reg")
+                .args([
+                    "add", RUN_KEY, "/v", "Koma", "/t", "REG_SZ", "/d", &quoted, "/f",
+                ])
+                .status()
+                .map_err(|e| format!("reg add failed: {e}"))?;
+            if !status.success() {
+                return Err("failed to enable startup registry entry".to_string());
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", RUN_KEY, "/v", "Koma", "/f"])
+                .status();
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
 }

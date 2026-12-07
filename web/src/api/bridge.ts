@@ -2,6 +2,7 @@ import type {
   ActivityBreakdownItemDto,
   AppSnapshot,
   BuiltBlockDto,
+  CloudSyncResultDto,
   HeatmapDayDto,
   OutboundLogDto,
   OutboundPrivacyLevel,
@@ -9,6 +10,7 @@ import type {
   PrivacySettingsDto,
   TodoDto,
 } from "../types/ledger";
+import type { MonitorBundle } from "../types/monitor";
 import { formatLocalTime } from "../types/ledger";
 import { isTauriRuntime, tauriInvoke } from "./tauri";
 
@@ -754,11 +756,20 @@ function createInitialStore(): MockStore {
     vision_model_base_url: "",
     vision_model_name: "",
     retention_days: 30,
+    idle_timeout_minutes: 5,
+    launch_at_startup: false,
     ai_descriptions_enabled: true,
     has_text_api_key: true,
     text_api_key_hint: "****9f2a",
     has_vision_api_key: false,
     vision_api_key_hint: "",
+    cloud_sync_enabled: false,
+    cloud_sync_url: "",
+    cloud_device_id: "win-thinkbook",
+    cloud_device_name: "ThinkBook 16+",
+    cloud_include_titles: true,
+    has_cloud_sync_token: false,
+    cloud_sync_token_hint: "",
   };
 
   const heatmap = buildMockHeatmap(100 * MIN, 50 * MIN, 168 * MIN);
@@ -1083,7 +1094,10 @@ export const bridge = {
     return getMockSnapshot(store.activeDate);
   },
 
-  async saveModelApiKey(kind: "text" | "vision", apiKey: string): Promise<AppSnapshot> {
+  async saveModelApiKey(
+    kind: "text" | "vision" | "cloud_sync",
+    apiKey: string
+  ): Promise<AppSnapshot> {
     if (isTauriRuntime()) {
       return tauriInvoke<AppSnapshot>("save_model_api_key", { kind, apiKey });
     }
@@ -1095,6 +1109,12 @@ export const bridge = {
         has_text_api_key: Boolean(trimmed),
         text_api_key_hint: hint,
       };
+    } else if (kind === "cloud_sync") {
+      store.settings = {
+        ...store.settings,
+        has_cloud_sync_token: Boolean(trimmed),
+        cloud_sync_token_hint: hint,
+      };
     } else {
       store.settings = {
         ...store.settings,
@@ -1105,11 +1125,45 @@ export const bridge = {
     return getMockSnapshot(store.activeDate);
   },
 
+  async triggerCloudSyncNow(): Promise<CloudSyncResultDto> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<CloudSyncResultDto>("trigger_cloud_sync_now");
+    }
+    if (!store.settings.cloud_sync_url?.trim()) {
+      throw new Error("请先配置云端服务地址");
+    }
+    return {
+      ok: true,
+      synced_segments: 12,
+      message: "已同步设备心跳与今日 12 条时段记录（预览模式）",
+    };
+  },
+
+  async fetchCloudMonitorBundle(date?: string | null): Promise<MonitorBundle | null> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<MonitorBundle>("fetch_cloud_monitor_bundle", { date: date ?? null });
+    }
+    return null;
+  },
+
   async exportDayLedger(date: string | null, format: "csv" | "markdown"): Promise<string> {
     if (isTauriRuntime()) {
       return tauriInvoke<string>("export_day_ledger", { date: date ?? null, format });
     }
     return buildMockExport(date, format);
+  },
+
+  async openDataFolder(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>("open_data_folder");
+    }
+  },
+
+  async purgeHistoryDetailsNow(): Promise<AppSnapshot> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<AppSnapshot>("purge_history_details_now");
+    }
+    return getMockSnapshot(store.activeDate);
   },
 
   async runAiClassifyNow(date?: string | null): Promise<AppSnapshot> {

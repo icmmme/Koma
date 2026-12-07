@@ -12,17 +12,16 @@
   "app": {
     "windows": [
       {
-        "label": "widget",
+        "label": "main",
         "title": "Koma",
-        "url": "index.html?window=widget",
-        "width": 360,
-        "height": 124,
-        "resizable": false,
+        "url": "index.html?window=main",
+        "width": 1140,
+        "height": 760,
+        "minWidth": 840,
+        "minHeight": 580,
         "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "skipTaskbar": true,
-        "alwaysOnTop": true
+        "shadow": true,
+        "center": true
       }
     ],
     "security": {

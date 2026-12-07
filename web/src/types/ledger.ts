@@ -113,6 +113,12 @@ export interface HeatmapDayDto {
   by_plan: Record<string, number>;
 }
 
+export interface CloudSyncResultDto {
+  ok: boolean;
+  synced_segments: number;
+  message: string;
+}
+
 export interface PrivacySettingsDto {
   outbound_level: OutboundPrivacyLevel;
   blacklist_processes: string[];
@@ -122,11 +128,20 @@ export interface PrivacySettingsDto {
   vision_model_base_url: string;
   vision_model_name: string;
   retention_days: number;
+  idle_timeout_minutes?: number;
+  launch_at_startup?: boolean;
   ai_descriptions_enabled?: boolean;
   has_text_api_key?: boolean;
   text_api_key_hint?: string;
   has_vision_api_key?: boolean;
   vision_api_key_hint?: string;
+  cloud_sync_enabled?: boolean;
+  cloud_sync_url?: string;
+  cloud_device_id?: string;
+  cloud_device_name?: string;
+  cloud_include_titles?: boolean;
+  has_cloud_sync_token?: boolean;
+  cloud_sync_token_hint?: string;
 }
 
 export interface WidgetStateDto {

@@ -494,12 +494,17 @@ fn atomic_write_replaces_settings_and_widget_pos_without_leaving_temp_files() ->
             vision_model_base_url: None,
             vision_model_name: None,
             retention_days: Some(14),
+            idle_timeout_minutes: Some(10),
+            launch_at_startup: Some(false),
             ai_descriptions_enabled: None,
+            ..Default::default()
         },
     )?;
     let loaded = load_settings_file(&f.state.settings_path);
     assert_eq!(loaded.outbound_level, "local_only");
     assert_eq!(loaded.retention_days, 14);
+    assert_eq!(loaded.idle_timeout_minutes, 10);
+    assert!(!loaded.launch_at_startup);
 
     let leftover_tmp = std::fs::read_dir(&f.dir)
         .map_err(|e| e.to_string())?

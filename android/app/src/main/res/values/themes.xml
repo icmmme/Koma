@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.KomaAndroid" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#4B765A</item>
+        <item name="colorPrimaryDark">#315C48</item>
+        <item name="colorAccent">#4B765A</item>
+        <item name="android:windowBackground">#F4F2EC</item>
+        <item name="android:statusBarColor">#F4F2EC</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

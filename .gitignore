@@ -12,5 +12,8 @@ settings.json
 *.log
 node_modules/
 dist/
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db
+cloud/.huawei-health.local.json

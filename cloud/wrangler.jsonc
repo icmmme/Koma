@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "koma-monitor-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-07",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "DEFAULT_TZ": "Asia/Shanghai",
+    "ALLOWED_ORIGINS": "*"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "koma-monitor",
+      "database_id": "8fb3bbcb-bdf5-4294-8af5-86a7277328f4",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

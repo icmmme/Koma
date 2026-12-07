@@ -17,9 +17,9 @@ export interface DockModeMeta {
 }
 
 export const DOCK_MODES: DockModeMeta[] = [
-  { id: "top_island", label: "顶边灵动岛", shortDesc: "吸附屏幕中上，平时收成极窄药丸，悬停流体展开观测" },
-  { id: "free", label: "全局桌面小块", shortDesc: "透明摆件，任意处按住拖放并记忆位置，双击开主面板" },
-  { id: "hotkey_only", label: "仅热键呼出", shortDesc: "桌面零常驻，按 Alt+D 或点托盘图标秒呼出" },
+  { id: "top_island", label: "顶部胶囊", shortDesc: "平时收成细条，悬停展开查看今日进度" },
+  { id: "free", label: "桌面悬浮窗", shortDesc: "置顶悬浮，可拖到任意位置并记住坐标" },
+  { id: "hotkey_only", label: "默认隐藏", shortDesc: "桌面零遮挡，需要时按 Alt + D 呼出" },
 ];
 
 const DOCK_STORAGE_KEY = "dg_dock_mode";

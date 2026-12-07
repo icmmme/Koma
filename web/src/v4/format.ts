@@ -6,6 +6,7 @@ import type {
 
 export type LedgerNavId =
   | "all"
+  | "monitor"
   | "unclassified"
   | "accounted"
   | "routine"
