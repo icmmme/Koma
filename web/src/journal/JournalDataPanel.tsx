@@ -58,7 +58,7 @@ export function JournalDataPanel({
   const [keywordError, setKeywordError] = useState("");
 
   // Update state
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [appVersion, setAppVersion] = useState("0.2.1");
   const [updateState, setUpdateState] = useState<"idle" | "checking" | "available" | "installing">("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 

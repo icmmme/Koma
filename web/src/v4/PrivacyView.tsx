@@ -103,7 +103,7 @@ export function PrivacyView({
 }: PrivacyViewProps) {
   const { settings } = snapshot;
   const [activeModal, setActiveModal] = useState<ModalKind>(null);
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [appVersion, setAppVersion] = useState("0.2.1");
   const [updateState, setUpdateState] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [purging, setPurging] = useState(false);

@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "dg-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "dg-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "dg-llm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dg-core",
  "reqwest 0.12.28",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "dg-runtime"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dg-core",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "dg-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dg-core",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "dg-win"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dg-core",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "driftguard-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dg-core",

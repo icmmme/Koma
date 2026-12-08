@@ -2,6 +2,7 @@ import type { AppSnapshot } from "../types/ledger";
 import type {
   DeviceStatusDto,
   HealthSummaryDto,
+  LocationLogDto,
   MonitorActivityItemDto,
   MonitorBundle,
   PointEventDto,
@@ -29,6 +30,14 @@ export function journalClock(tz: string) {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
+}
+
+export function measurementTime(timestamp: number, date: string, clock: Intl.DateTimeFormat): string {
+  const recordedDate = dateInZone(timestamp, clock.resolvedOptions().timeZone);
+  const time = clock.format(timestamp);
+  if (recordedDate === date) return time;
+  const [, month, day] = recordedDate.split("-").map(Number);
+  return `${month}/${day} ${time}`;
 }
 
 export function timelineScale(date: string, tz: string) {
@@ -132,7 +141,11 @@ export function journalEntries(items: MonitorActivityItemDto[], lanes: SwimlaneR
 }
 
 export function usableSteps(health: HealthSummaryDto): boolean {
-  return health.steps > 0 || Object.keys(health.hourly_steps).length > 0 || health.distance_m !== null;
+  return health.steps > 0 || Object.keys(health.hourly_steps).length > 0;
+}
+
+export function hourlyStepCounts(health: HealthSummaryDto) {
+  return hours.map((hour) => health.hourly_steps[hourLabel(hour).slice(0, 2)] ?? health.hourly_steps[hour]);
 }
 
 export function isActivityDevice(device: { platform?: string }): boolean {
@@ -162,6 +175,7 @@ function makeBundle(
   source: "local" | "demo", date: string, tz: string,
   devices: DeviceStatusDto[], swimlanes: SwimlaneRowDto[],
   health: HealthSummaryDto, firstDate: string, lastDate: string,
+  locations: LocationLogDto[] = [],
 ): JournalBundle {
   const now = Date.now();
   const items = swimlanes.flatMap((lane) => lane.segments)
@@ -186,7 +200,7 @@ function makeBundle(
       recent_activities: items.slice(0, 20),
     },
     day: {
-      ...shared, selected_device_id: null, swimlanes, locations: [], location_redacted: false,
+      ...shared, selected_device_id: null, swimlanes, locations, location_redacted: false,
       hourly_activities: hours.flatMap((hour) => {
         const group = items.filter((item) => item.hour === hour);
         return group.length ? [{
@@ -293,7 +307,7 @@ export function demoJournal(date: string): JournalBundle {
     Object.assign(health, {
       steps: Object.values(hourlySteps).reduce((sum, value) => sum + value, 0), hourly_steps: hourlySteps,
       hr_latest: 72, hr_latest_utc_ms: at(17.53), hr_min: 48, hr_max: 112, hr_avg: 69,
-      hr_resting: 58, spo2_latest: 97, spo2_utc_ms: at(17.53), distance_m: 1280,
+      hr_resting: 58, spo2_latest: 97, spo2_utc_ms: at(17.53), stress_latest: 47, distance_m: 1280,
       band_battery_pct: 86, band_updated_utc_ms: at(17.53), awake_status: "awake",
       sleep: { duration_min: 409, deep_min: 81, light_min: 236, rem_min: 92, awake_min: 33,
         start_utc_ms: at(5 + 2 / 60), end_utc_ms: at(12.4), score: 82 },
@@ -304,6 +318,14 @@ export function demoJournal(date: string): JournalBundle {
     } satisfies Partial<HealthSummaryDto>);
   }
   const firstDate = dateInZone(now - 13 * 86_400_000, demoTz);
-  return makeBundle("demo", date, demoTz, devices, swimlanes, health, firstDate, today);
+  const locations: LocationLogDto[] = hasRecords ? [
+    { id: "demo-location-1", device_id: "phone", utc_ms: at(16 + 25 / 60),
+      place_name: "滨江步道", redacted_area: "上海市 · 浦东新区", lat: 31.23312, lng: 121.52420, accuracy_m: 38 },
+    { id: "demo-location-2", device_id: "phone", utc_ms: at(14 + 12 / 60),
+      place_name: "", redacted_area: "上海市 · 徐汇区", lat: null, lng: null, accuracy_m: null },
+    { id: "demo-location-3", device_id: "phone", utc_ms: at(10 + 7 / 60),
+      place_name: "31.2123, 121.4405", redacted_area: "", lat: 31.2123, lng: 121.4405, accuracy_m: 50 },
+  ] : [];
+  return makeBundle("demo", date, demoTz, devices, swimlanes, health, firstDate, today, locations);
 }
 

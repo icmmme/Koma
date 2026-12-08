@@ -10,10 +10,11 @@ import { fetchMonitorBundle, loadSavedCloudUrl, saveCloudUrl } from "../api/moni
 import { isTauriRuntime } from "../api/tauri";
 import { shiftIsoDate } from "../v4/format";
 import { JournalDataPanel } from "./JournalDataPanel";
+import { JournalHealth } from "./JournalHealth";
 import { JournalOverview } from "./JournalOverview";
 import {
-  appBreakdown, dateInZone, demoJournal, deviceDisplayName, durationLabel, hourLabel, hours, isActivityDevice, journalClock, journalEntries,
-  localJournal, timelineScale, usableSteps, type JournalBundle, type JournalEntry,
+  appBreakdown, dateInZone, demoJournal, deviceDisplayName, durationLabel, hourLabel, hours, hourlyStepCounts, isActivityDevice, journalClock, journalEntries,
+  localJournal, measurementTime, timelineScale, usableSteps, type JournalBundle, type JournalEntry,
 } from "./model";
 import "./journal.css";
 
@@ -36,14 +37,59 @@ function rangeLabel(hour: number) {
   return `${hourLabel(hour)} – ${hourLabel(hour + 1)}`;
 }
 
-function DateControls({ date, today, change }: {
-  date: string; today: string; change: (date: string | null) => void;
+const coordinateLabel = /^[+-]?\d{1,3}(?:[.,]\d+)?\s*[,，]\s*[+-]?\d{1,3}(?:[.,]\d+)?$/;
+
+function LocationNotes({ day, hour, deviceId, clock, scale }: {
+  day: MonitorDayDto; hour: number | null; deviceId: string; clock: Clock;
+  scale: (timestamp: number) => number;
+}) {
+  const locations = day.location_redacted ? [] : day.locations.filter((location) =>
+    (!deviceId || location.device_id === deviceId) && (hour === null || Math.floor(scale(location.utc_ms)) === hour));
+  const deviceNames = new Map(day.devices.map((device) => [device.device_id, deviceDisplayName(device.device_id, device.name)]));
+  return (
+    <section className="journal-location" aria-labelledby="journal-location-title">
+      <h3 id="journal-location-title"><MapPin size={17} /> 位置记录</h3>
+      {day.location_redacted ? <p>公开视图已隐藏位置。可在桌面端查看。</p>
+        : locations.length === 0 ? <p>{hour === null ? "当天没有定位记录" : "该时段没有定位记录"}</p>
+        : <ul>{locations.map((location) => {
+          const rawPlace = location.place_name.trim();
+          const coordinateOnly = coordinateLabel.test(rawPlace);
+          const place = coordinateOnly ? "" : rawPlace;
+          const area = location.redacted_area.trim();
+          const coordinates = location.lat !== null && location.lng !== null
+            ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}` : coordinateOnly ? rawPlace : null;
+          const device = deviceNames.get(location.device_id);
+          const hasDetails = Boolean(device || coordinates || location.accuracy_m !== null);
+          const label = <span className="journal-location-label">
+            <strong>{place || area || "未识别地点"}</strong>
+            {place && area && place !== area && <span>{area}</span>}
+          </span>;
+          return (
+            <li key={location.id}>
+              <time dateTime={new Date(location.utc_ms).toISOString()}>{clock.format(location.utc_ms)}</time>
+              {hasDetails ? <details>
+                <summary>{label}<ChevronRight size={14} aria-hidden="true" /></summary>
+                <dl>
+                  {device && <div><dt>设备</dt><dd>{device}</dd></div>}
+                  {location.accuracy_m !== null && <div><dt>定位精度</dt><dd>约 {Math.round(location.accuracy_m)} 米</dd></div>}
+                  {coordinates && <div><dt>经纬度</dt><dd><code>{coordinates}</code></dd></div>}
+                </dl>
+              </details> : label}
+            </li>
+          );
+        })}</ul>}
+    </section>
+  );
+}
+
+function DateControls({ date, today, change, compact = false }: {
+  date: string; today: string; change: (date: string | null) => void; compact?: boolean;
 }) {
   return (
     <div className="journal-dates" aria-label="日期切换">
-      <button type="button" aria-label="前一天" onClick={() => change(shiftIsoDate(date, -1))}>
+      {!compact && <button type="button" aria-label="前一天" onClick={() => change(shiftIsoDate(date, -1))}>
         <ChevronLeft size={17} />
-      </button>
+      </button>}
       <label className="journal-date-picker">
         <CalendarDays size={15} aria-hidden="true" />
         <time dateTime={date}>{date.replaceAll("-", "/")}</time>
@@ -52,12 +98,12 @@ function DateControls({ date, today, change }: {
           if (value && value <= today) change(value === today ? null : value);
         }} />
       </label>
-      <button type="button" aria-label="后一天" disabled={date >= today} onClick={() => {
+      {!compact && <button type="button" aria-label="后一天" disabled={date >= today} onClick={() => {
         const next = shiftIsoDate(date, 1);
         change(next === today ? null : next);
       }}>
         <ChevronRight size={17} />
-      </button>
+      </button>}
       <button type="button" className="journal-today" disabled={date === today} onClick={() => change(null)}>今天</button>
     </div>
   );
@@ -283,20 +329,7 @@ function Records({ day, hour, deviceId, chooseDevice, clock, scale, exportRecord
           )}
         </div>
         <div className="journal-notes">
-          <section className="journal-location" aria-labelledby="journal-location-title">
-            <h3 id="journal-location-title"><MapPin size={17} /> 位置记录</h3>
-            {day.location_redacted ? <p>请在桌面端查看完整位置记录</p> : (() => {
-              const locations = day.locations.filter((location) =>
-                (!deviceId || location.device_id === deviceId) && (hour === null || Math.floor(scale(location.utc_ms)) === hour));
-              if (!locations.length) return <p>{hour === null ? "当天没有定位记录" : "该时段没有定位记录"}</p>;
-              return <ul>{locations.map((location) => (
-                <li key={location.id}><time>{clock.format(location.utc_ms)}</time><span>
-                  {location.place_name || location.redacted_area || (location.lat !== null && location.lng !== null
-                    ? `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}` : "位置未命名")}
-                </span></li>
-              ))}</ul>;
-            })()}
-          </section>
+          <LocationNotes day={day} hour={hour} deviceId={deviceId} clock={clock} scale={scale} />
           <HealthPanel health={day.health} clock={clock} />
         </div>
       </div>
@@ -304,33 +337,34 @@ function Records({ day, hour, deviceId, chooseDevice, clock, scale, exportRecord
   );
 }
 
-function HealthPanel({ health, clock, expanded = false }: {
-  health: HealthSummaryDto; clock: Clock; expanded?: boolean;
+function HealthPanel({ health, clock }: {
+  health: HealthSummaryDto; clock: Clock;
 }) {
-  const hourly = hours.map((hour) => health.hourly_steps[String(hour).padStart(2, "0")] ?? health.hourly_steps[hour] ?? 0);
-  const peak = Math.max(1, ...hourly);
+  const hourly = hourlyStepCounts(health);
+  const peak = Math.max(1, ...hourly.map((count) => count ?? 0));
   const hasSteps = usableSteps(health);
+  const hasRange = health.hr_min !== null && health.hr_max !== null;
   const hasMetrics = hasSteps || health.hr_latest !== null || health.spo2_latest !== null || health.sleep !== null
-    || health.band_battery_pct !== null || health.stress_latest !== null;
+    || hasRange || health.distance_m !== null;
   return (
-    <section className={`journal-health ${expanded ? "journal-health-expanded" : ""}`} aria-labelledby="journal-health-title">
+    <section className="journal-health" aria-labelledby="journal-health-title">
       <div className="journal-note-heading">
         <h3 id="journal-health-title"><HeartPulse size={18} /> 身体记录</h3>
-        {!expanded && <span>全天</span>}
+        <span>全天</span>
       </div>
       {!hasMetrics ? <p className="journal-empty">当天没有身体记录</p> : (
         <>
           <div className="journal-health-steps">
             <div><span>全天步数</span><strong>{hasSteps ? number.format(health.steps) : "—"}<small>{hasSteps ? "步" : ""}</small></strong></div>
-            {hasSteps && <div className="journal-spark" role="img" aria-label="全天每小时步数">
+            {hourly.some((count) => count !== undefined) && <div className="journal-spark" role="img" aria-label="全天每小时步数">
               <div aria-hidden="true">{hourly.map((count, index) => (
-                <i key={index} style={{ height: `${count / peak * 100}%` }} title={`${hourLabel(index)} · ${count} 步`} />
+                <i key={index} style={{ height: `${(count ?? 0) / peak * 100}%` }} title={count === undefined ? undefined : `${hourLabel(index)} · ${count} 步`} />
               ))}</div>
               <span aria-hidden="true"><b>00</b><b>12</b><b>24</b></span>
             </div>}
           </div>
           <dl className="journal-health-metrics">
-            <div><dt>心率</dt><dd>{health.hr_min !== null && health.hr_max !== null
+            <div><dt>心率</dt><dd>{hasRange
               ? `${health.hr_min}–${health.hr_max} 次/分` : health.hr_latest !== null ? `${health.hr_latest} 次/分` : "—"}</dd></div>
             <div><dt>最近血氧</dt><dd>{health.spo2_latest === null ? "—" : `${health.spo2_latest}%`}</dd></div>
             <div><dt>距离</dt><dd>{health.distance_m === null ? "—" : `${number.format(health.distance_m)} 米`}</dd></div>
@@ -338,18 +372,9 @@ function HealthPanel({ health, clock, expanded = false }: {
           <div className="journal-sleep">
             <Moon size={16} />
             <div><span>睡眠时段</span>{health.sleep
-              ? <><strong>{clock.format(health.sleep.start_utc_ms)} – {clock.format(health.sleep.end_utc_ms)}</strong><small>实睡 {durationLabel(health.sleep.duration_min * 60_000)}</small></>
+              ? <><strong>{measurementTime(health.sleep.start_utc_ms, health.date, clock)} – {measurementTime(health.sleep.end_utc_ms, health.date, clock)}</strong><small>实睡 {durationLabel(health.sleep.duration_min * 60_000)}</small></>
               : <strong>暂无睡眠记录</strong>}</div>
           </div>
-          {expanded && (
-            <dl className="journal-health-metrics journal-health-extra">
-              <div><dt>最近心率</dt><dd>{health.hr_latest === null ? "—" : `${health.hr_latest} 次/分`}</dd>
-                {health.hr_latest_utc_ms !== null && <small>{clock.format(health.hr_latest_utc_ms)} 采样</small>}</div>
-              <div><dt>手环电量</dt><dd>{health.band_battery_pct === null ? "—" : `${health.band_battery_pct}%`}</dd>
-                {health.band_updated_utc_ms !== null && <small>{clock.format(health.band_updated_utc_ms)} 更新</small>}</div>
-              <div><dt>压力 / 静息心率</dt><dd>{health.stress_latest !== null ? `${health.stress_latest}` : health.hr_resting !== null ? `${health.hr_resting} 次/分` : "—"}</dd></div>
-            </dl>
-          )}
         </>
       )}
     </section>
@@ -428,7 +453,17 @@ export function JournalView({
   useEffect(() => {
     if (!origin) return;
     const abort = new AbortController();
-    const timeout = window.setTimeout(() => abort.abort("timeout"), 10_000);
+    function recordFailure(message: string) {
+      setRequest((prev) => {
+        const lastBundle = prev?.date === selectedDate && prev.origin === origin
+          && prev.desktopAuth === desktopHasPrivateCloud ? prev.bundle : null;
+        return { date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle: lastBundle, error: message };
+      });
+    }
+    const timeout = window.setTimeout(() => {
+      abort.abort();
+      recordFailure("云端读取超时");
+    }, 10_000);
     const loadPromise = desktopHasPrivateCloud
       ? bridge.fetchCloudMonitorBundle(selectedDate)
       : fetchMonitorBundle({
@@ -436,23 +471,20 @@ export function JournalView({
           mode: "public", privateToken: "", signal: abort.signal,
         });
     void loadPromise.then((bundle) => {
-      if (!abort.signal.aborted && bundle) {
-        setRequest({ date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle, error: "" });
+      if (abort.signal.aborted) return;
+      if (!bundle) {
+        recordFailure("监测服务未返回记录");
+        return;
       }
+      setRequest({ date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle, error: "" });
     }).catch((error: unknown) => {
-      if (abort.signal.reason === "cleanup") return;
-      const message = abort.signal.aborted || error instanceof TypeError ? "无法连接监测服务"
+      if (abort.signal.aborted) return;
+      const message = error instanceof TypeError ? "无法连接监测服务"
         : error instanceof Error ? error.message : "监测服务暂时无法读取";
-      setRequest((prev) => {
-        if (prev && prev.date === selectedDate && prev.origin === origin
-          && prev.desktopAuth === desktopHasPrivateCloud && prev.bundle) {
-          return prev;
-        }
-        return { date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle: null, error: message };
-      });
+      recordFailure(message);
     }).finally(() => window.clearTimeout(timeout));
     return () => {
-      abort.abort("cleanup");
+      abort.abort();
       window.clearTimeout(timeout);
     };
   }, [origin, desktopHasPrivateCloud, selectedDate, attempt, pollTick]);
@@ -502,17 +534,21 @@ export function JournalView({
     setConfiguredOrigin(url);
   }
 
-  const sourceLabel = currentRequest?.bundle
-    ? (desktop ? "已同步多端" : "云端记录")
-    : (desktop ? "本机记录" : "示例数据");
+  const loadError = currentRequest?.error;
+  const retrying = currentRequest !== null && currentRequest.attempt !== attempt;
+  const sourceLabel = currentRequest?.bundle ? "云端记录"
+    : desktop ? "本机记录" : origin ? "云端记录" : "示例数据";
+  const loadTitle = !loadError ? "正在读取云端记录…"
+    : currentRequest?.bundle ? "云端暂不可用，正在显示上次读取的记录"
+    : bundle ? "云端暂不可用，正在显示本机记录" : "暂时无法读取云端记录";
 
   return (
     <div className={section === "devices" ? "journal journal-overview" : "journal"}>
       <div className={section === "devices" ? "journal-topline journal-topline-overview" : "journal-topline"}>
         <button type="button" className="menu-btn" aria-label="打开导航" aria-expanded={navOpen} onClick={onOpenMenu}><Menu size={18} /></button>
         {section === "devices" ? <h1>{sectionNames[section]}</h1> : <span>{sectionNames[section]}</span>}
-        <span className="journal-source"><i />{sourceLabel}</span>
-        {section === "devices" && <DateControls date={date} today={today} change={changeDate} />}
+        <span className="journal-source" data-source={bundle?.source ?? "live"}><i aria-hidden="true" />{sourceLabel}</span>
+        {section === "devices" && !bundle && <DateControls date={date} today={today} change={changeDate} compact />}
       </div>
       {section !== "devices" && <header className="journal-head">
         <div>
@@ -522,20 +558,22 @@ export function JournalView({
         <DateControls date={date} today={today} change={changeDate} />
       </header>}
 
-      {origin && !bundle && (
-        <div className="journal-load">
+      {origin && (!bundle || loadError) && (
+        <div className={`journal-load ${loadError ? "journal-load-warning" : ""}`}>
           <div role="status">
-            <strong>{currentRequest?.error ? "暂时读不到记录" : "正在读取监测记录…"}</strong>
-            {currentRequest?.error && <span>{currentRequest.error}</span>}
+            <strong>{retrying ? "正在重试，当前记录仍可查看" : loadTitle}</strong>
+            {loadError && !retrying && <span>{loadError}</span>}
           </div>
-          {currentRequest?.error && <button type="button" className="journal-text-button" onClick={() => setAttempt(attempt + 1)}>重试</button>}
+          {loadError && <button type="button" className="journal-text-button" disabled={retrying}
+            onClick={() => setAttempt((value) => value + 1)}>重试</button>}
         </div>
       )}
 
       {section === "devices" && bundle && (
         <JournalOverview bundle={bundle} retentionDays={snapshot.settings.retention_days} clock={clock}
-          date={date} today={today}
-          deviceId={validDevice} onDevice={setDeviceId} onDate={changeDate} onTimeline={openTimeline}
+          today={today} deviceId={validDevice} cloudSnapshotStale={Boolean(loadError && currentRequest?.bundle)}
+          dateControls={<DateControls date={date} today={today} change={changeDate} compact />}
+          onDevice={setDeviceId} onTimeline={openTimeline}
           onHealth={() => onNavigate("health")} onData={() => onNavigate("data")} />
       )}
       {section === "monitor" && bundle && (
@@ -546,7 +584,7 @@ export function JournalView({
             chooseDevice={setDeviceId} clock={clock} scale={scale} exportRecords={(entries) => exportCsv(entries, date, clock)} />
         </>
       )}
-      {section === "health" && bundle && <HealthPanel health={bundle.day.health} clock={clock} expanded />}
+      {section === "health" && bundle && <JournalHealth health={bundle.day.health} clock={clock} />}
       {section === "data" && (
         <JournalDataPanel
           snapshot={snapshot}

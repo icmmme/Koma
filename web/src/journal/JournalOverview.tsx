@@ -1,6 +1,7 @@
-import { CalendarDays } from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { useRef, type ReactNode } from "react";
 import type { DeviceStatusDto, HealthSummaryDto } from "../types/monitor";
-import { appBreakdown, appDisplayName, dateInZone, deviceDisplayName, durationLabel, isActivityDevice, journalEntries, usableSteps, type JournalBundle } from "./model";
+import { appBreakdown, appDisplayName, deviceDisplayName, durationLabel, isActivityDevice, journalEntries, measurementTime, usableSteps, type JournalBundle } from "./model";
 import "./overview.css";
 
 const digits = new Intl.NumberFormat("zh-CN");
@@ -65,17 +66,14 @@ function DeviceCards({
         <div className="overview-device-grid">
           {devices.map((device) => {
             const active = selectedId === device.device_id;
-            const seen = lastSeen(device.last_seen_utc_ms, now);
-            const isBand = device.platform.toLowerCase() === "band";
-            const footParts = [seen];
+            const activity = device.is_idle ? "暂时离开" : appDisplayName(device.current_app);
+            const displayName = deviceDisplayName(device.device_id, device.name);
+            let battery: string | null = null;
             if (device.battery_pct !== null) {
-              footParts.push(`${device.online ? "电量" : "上次电量"} ${device.battery_pct}%`);
-              if (device.is_charging) footParts.push("充电中");
-            } else if (isBand) {
-              footParts.push("华为云同步");
+              battery = `${device.online ? "电量" : "上次电量"} ${device.battery_pct}%`;
+              if (device.online && device.is_charging) battery += " · 充电中";
             }
-              const displayName = deviceDisplayName(device.device_id, device.name);
-              return (
+            return (
               <button
                 type="button"
                 className={`overview-card overview-device-card ${active ? "is-selected" : ""}`}
@@ -87,15 +85,15 @@ function DeviceCards({
                 <span className="overview-device-meta">
                   <span>{platformLabel(device.platform)}</span>
                   <span className={device.online ? "overview-online" : ""}>
-                    <i />
+                    <i aria-hidden="true" />
                     {device.online ? "在线" : "离线"}
                   </span>
                 </span>
-                <strong>{displayName}</strong>
-                <span className="overview-current-app" title={device.current_app || undefined}>
-                  {device.is_idle ? "暂时离开" : appDisplayName(device.current_app) || "暂无应用状态"}
+                <strong className="overview-device-name">{displayName}</strong>
+                <span className="overview-current-app" title={activity}>{activity || "暂无应用状态"}</span>
+                <span className="overview-device-foot">
+                  {lastSeen(device.last_seen_utc_ms, now)}{battery && ` · ${battery}`}
                 </span>
-                <span className="overview-device-foot">{footParts.join(" · ")}</span>
               </button>
             );
           })}
@@ -108,135 +106,63 @@ function DeviceCards({
 function HealthCards({
   health,
   clock,
-  tz,
   isToday,
+  onOpen,
 }: {
   health: HealthSummaryDto;
   clock: Intl.DateTimeFormat;
-  tz: string;
   isToday: boolean;
+  onOpen: () => void;
 }) {
-  function monthDayClock(timestamp: number): string {
-    const stampDate = dateInZone(timestamp, tz);
-    const [, m, d] = stampDate.split("-");
-    return `${m}/${d} ${clock.format(timestamp)}`;
-  }
-
-  const sleep = health.sleep;
-  const bandUpdate = health.band_updated_utc_ms === null ? null : clock.format(health.band_updated_utc_ms);
-  const bandStamp = health.band_updated_utc_ms === null ? null : monthDayClock(health.band_updated_utc_ms);
-  const activeHourCount = Object.values(health.hourly_steps).filter((v) => v > 0).length;
-
-  const metrics: Array<{ label: string; value: string; unit?: string; lines: string[] }> = [
-    {
-      label: "心率",
-      value: health.hr_latest === null ? "—" : digits.format(health.hr_latest),
-      unit: "次/分",
-      lines:
-        health.hr_latest_utc_ms === null
-          ? ["暂无测量"]
-          : ["上次测量", monthDayClock(health.hr_latest_utc_ms)],
-    },
-    {
-      label: isToday ? "今日步数" : "当日步数",
-      value: usableSteps(health) ? digits.format(health.steps) : "—",
-      unit: "步",
-      lines: usableSteps(health)
-        ? [
-            activeHourCount > 0
-              ? `已覆盖 ${digits.format(activeHourCount)} 个时段`
-              : health.distance_m !== null
-                ? `里程 ${digits.format(Math.round(health.distance_m))} 米`
-                : "华为云累计",
-            bandUpdate ? `截至 ${bandUpdate}` : "所选日期累计",
-          ]
-        : ["暂无步数记录"],
-    },
-    {
-      label: "上次睡眠",
-      value: sleep ? compactSleepDuration(sleep.duration_min) : "—",
-      lines: sleep
-        ? [
-            `${monthDayClock(sleep.start_utc_ms)} 至 ${monthDayClock(sleep.end_utc_ms)}`,
-            "实睡 · 华为云",
-          ]
-        : ["暂无睡眠记录"],
-    },
-    ...(isToday
-      ? [
-          {
-            label: "现在睡了吗",
-            value: health.awake_status === "awake" ? "醒着" : health.awake_status === "asleep" ? "睡眠中" : "—",
-            lines: [
-              health.awake_status === "unknown"
-                ? "暂无状态记录"
-                : bandStamp
-                  ? `手环数据 ${bandStamp}`
-                  : "根据设备活动",
-            ],
-          },
-        ]
-      : []),
-    ...(health.band_battery_pct !== null
-      ? [
-          {
-            label: "手环电量",
-            value: `${health.band_battery_pct}%`,
-            lines: ["使用电池", bandStamp ?? ""],
-          },
-        ]
-      : []),
-    ...(health.spo2_latest !== null
-      ? [
-          {
-            label: "血氧饱和度",
-            value: `${Math.round(health.spo2_latest)}%`,
-            lines: [
-              "上次测量",
-              health.spo2_utc_ms !== null ? monthDayClock(health.spo2_utc_ms) : bandStamp ?? "",
-            ],
-          },
-        ]
-      : []),
-    ...(health.stress_latest !== null
-      ? [
-          {
-            label: "压力指数",
-            value: digits.format(health.stress_latest),
-            lines: ["手环压力值", bandStamp ?? ""],
-          },
-        ]
-      : []),
-  ];
-
-  const hasMetrics = metrics.some((metric) => metric.value !== "—");
+  const hasSteps = usableSteps(health);
+  const coverage = Object.keys(health.hourly_steps).length;
+  const { date, sleep, hr_latest, hr_latest_utc_ms, spo2_latest, spo2_utc_ms, stress_latest, band_updated_utc_ms } = health;
+  const awake = isToday ? health.awake_status : "unknown";
 
   return (
     <section className="overview-section" aria-labelledby="overview-health-title">
       <div className="overview-section-heading">
         <h2 id="overview-health-title">身体状态</h2>
-        {bandUpdate && <span>手环 · {bandUpdate} 更新</span>}
+        <div className="overview-health-actions">
+          {band_updated_utc_ms !== null && <span>手环 · 最近记录 <time dateTime={new Date(band_updated_utc_ms).toISOString()}>
+            {measurementTime(band_updated_utc_ms, date, clock)}</time></span>}
+          <button type="button" className="journal-text-button" onClick={onOpen}>
+            查看身体记录 <ArrowRight size={14} />
+          </button>
+        </div>
       </div>
-      {hasMetrics ? (
-        <dl className="overview-health-grid">
-          {metrics.map(({ label, value, unit, lines }) => (
-            <div className="overview-card overview-health-card" key={label}>
-              <dt>{label}</dt>
-              <dd className="overview-metric-value">
-                {value}
-                {value !== "—" && unit && <small>{unit}</small>}
-              </dd>
-              <dd className="overview-metric-detail">
-                {lines.filter(Boolean).map((line, i) => (
-                  <span key={i}>{line}</span>
-                ))}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : (
-        <p className="overview-card overview-empty">当天没有身体记录</p>
-      )}
+      <dl className="overview-health-grid">
+        <div className="overview-card overview-health-card">
+          <dt>最近心率</dt>
+          <dd className="overview-metric-value">{hr_latest === null ? "—" : <>{digits.format(hr_latest)}<small>次/分</small></>}</dd>
+          {hr_latest !== null && hr_latest_utc_ms !== null && <dd className="overview-metric-detail">
+            <time dateTime={new Date(hr_latest_utc_ms).toISOString()}>{measurementTime(hr_latest_utc_ms, date, clock)}</time> 采样</dd>}
+        </div>
+        <div className="overview-card overview-health-card">
+          <dt>{isToday ? "今日步数" : "当日步数"}</dt>
+          <dd className="overview-metric-value">{hasSteps ? <>{digits.format(health.steps)}<small>步</small></> : "—"}</dd>
+          {coverage > 0 && <dd className="overview-metric-detail">{coverage} 个时段有记录</dd>}
+        </div>
+        <div className="overview-card overview-health-card">
+          <dt>上次睡眠</dt>
+          <dd className="overview-metric-value">{sleep ? compactSleepDuration(sleep.duration_min) : "—"}</dd>
+          {sleep && <dd className="overview-metric-detail">
+            {measurementTime(sleep.start_utc_ms, date, clock)} – {measurementTime(sleep.end_utc_ms, date, clock)} · 实睡</dd>}
+        </div>
+        <div className="overview-card overview-health-card">
+          <dt>醒睡状态</dt>
+          <dd className="overview-metric-value">{awake === "awake" ? "醒着" : awake === "asleep" ? "睡眠中" : "—"}</dd>
+          {isToday && <dd className="overview-metric-detail">{awake === "unknown" ? "暂无法判断" : "根据已有记录判断"}</dd>}
+        </div>
+      </dl>
+      <dl className="overview-card overview-health-secondary" aria-label="血氧和压力">
+        <div>
+          <dt>最近血氧</dt><dd><strong>{spo2_latest === null ? "—" : `${spo2_latest}%`}</strong></dd>
+          {spo2_latest !== null && spo2_utc_ms !== null && <dd className="overview-metric-detail">
+            <time dateTime={new Date(spo2_utc_ms).toISOString()}>{measurementTime(spo2_utc_ms, date, clock)}</time> 采样</dd>}
+        </div>
+        <div><dt>压力指数</dt><dd><strong>{stress_latest ?? "—"}</strong></dd></div>
+      </dl>
     </section>
   );
 }
@@ -245,26 +171,29 @@ export function JournalOverview({
   bundle,
   retentionDays,
   clock,
-  date,
   today,
   deviceId,
+  cloudSnapshotStale,
+  dateControls,
   onDevice,
-  onDate,
+  onTimeline,
+  onHealth,
   onData,
 }: {
   bundle: JournalBundle;
   retentionDays: number;
   clock: Intl.DateTimeFormat;
-  date: string;
   today: string;
   deviceId: string;
+  cloudSnapshotStale: boolean;
+  dateControls: ReactNode;
   onDevice: (id: string) => void;
-  onDate: (date: string | null) => void;
   onTimeline: (id: string) => void;
   onHealth: () => void;
   onData: () => void;
 }) {
   const { day: selectedDay, overview, source } = bundle;
+  const deviceFilter = useRef<HTMLSelectElement>(null);
   const stats = overview.stats;
   const activityDevices = overview.devices.filter(isActivityDevice);
   const onlineCount = activityDevices.filter((d) => d.online).length;
@@ -272,21 +201,18 @@ export function JournalOverview({
   const lanes = selectedDay.swimlanes.filter((lane) => isActivityDevice(lane) && (!deviceId || lane.device_id === deviceId));
   const items = lanes.flatMap((lane) => lane.segments);
   const entries = journalEntries(items, lanes).filter((entry) => entry.kind !== "idle");
-  const visibleEntries = entries.slice(0, 50);
-  const applications = appBreakdown(items).slice(0, 10);
+  const visibleEntries = entries.slice(0, 4);
+  const applications = appBreakdown(items).slice(0, 3);
   const history = stats.span_days > 0 ? slashDateNoPad(stats.first_date) : null;
   const local = source === "local";
-  const storageValue = local && retentionDays > 0 ? `${retentionDays} 天` : "长期保留";
+  const storageValue = local ? (retentionDays > 0 ? `${retentionDays} 天` : "长期保留") : history ?? "—";
   const storageDetail = history ? `现存记录始于 ${history}` : "暂无保存记录";
-  const onlineDeviceNames = new Set(
-    activityDevices.filter((d) => d.online).map((d) => deviceDisplayName(d.device_id, d.name))
-  );
 
   return (
     <>
       <section className="overview-summary" aria-label="数据概览">
         <div>
-          <span>此刻在线</span>
+          <span>{cloudSnapshotStale ? "上次读取时在线" : "此刻在线"}</span>
           <strong>
             {onlineCount}
             <small>台</small>
@@ -296,56 +222,33 @@ export function JournalOverview({
         <div>
           <span>所选日期 · 使用时长</span>
           <strong>{durationLabel(stats.day_total_ms)}</strong>
-          <p>{stats.overlap_note ? "各设备累计，可能存在重叠" : "所选日期的设备使用时间"}</p>
+          <p>{stats.overlap_note ? "各设备累计，可能存在重叠" : "设备应用活跃时长"}</p>
         </div>
         <button type="button" onClick={onData}>
-          <span>数据保存</span>
+          <span>数据保存 <ArrowRight size={13} aria-hidden="true" /></span>
           <strong>{storageValue}</strong>
-          <p>{storageDetail}</p>
+          <p>{local ? storageDetail : history ? "现有记录起始日期" : storageDetail}</p>
         </button>
       </section>
 
-      <DeviceCards
-        devices={activityDevices}
-        now={overview.generated_utc_ms}
-        selectedId={deviceId}
-        onSelect={onDevice}
-      />
+      <DeviceCards devices={activityDevices} now={overview.generated_utc_ms}
+        selectedId={deviceId} onSelect={(id) => {
+          onDevice(id);
+          deviceFilter.current?.focus();
+        }} />
+      <HealthCards health={selectedDay.health} clock={clock}
+        isToday={selectedDay.date === today} onOpen={onHealth} />
 
-      <HealthCards
-        health={selectedDay.health}
-        clock={clock}
-        tz={selectedDay.tz}
-        isToday={selectedDay.date === today}
-      />
-
-      <div className="overview-detail-grid">
-        <section className="overview-section" aria-labelledby="overview-activities-title">
-          <div className="overview-section-heading">
+      <div className="overview-detail-grid overview-section">
+        <section aria-labelledby="overview-activities-title">
+          <header className="overview-section-heading">
             <h2 id="overview-activities-title">活动时间线</h2>
-            <span>{digits.format(entries.length)} 条</span>
-          </div>
+            <span aria-live="polite">{digits.format(entries.length)} 条</span>
+          </header>
           <div className="overview-card overview-activity-card">
             <div className="overview-activity-tools">
-              <label className="overview-inline-date">
-                <time dateTime={date}>{date.replaceAll("-", "/")}</time>
-                <CalendarDays size={13} aria-hidden="true" />
-                <input
-                  type="date"
-                  aria-label="选择日期"
-                  value={date}
-                  max={today}
-                  onInput={(event) => {
-                    const value = event.currentTarget.value;
-                    if (value && value <= today) onDate(value === today ? null : value);
-                  }}
-                />
-              </label>
-              <select
-                aria-label="筛选设备"
-                value={deviceId}
-                onChange={(event) => onDevice(event.target.value)}
-              >
+              {dateControls}
+              <select ref={deviceFilter} aria-label="筛选设备" value={deviceId} onChange={(event) => onDevice(event.target.value)}>
                 <option value="">全部设备</option>
                 {selectableDevices.map((device) => (
                   <option key={device.device_id} value={device.device_id}>
@@ -353,60 +256,33 @@ export function JournalOverview({
                   </option>
                 ))}
               </select>
-              <button
-                type="button"
-                className="overview-today-btn"
-                disabled={date === today}
-                onClick={() => onDate(null)}
-              >
-                今天
-              </button>
             </div>
             {visibleEntries.length ? (
               <ol className="overview-activity-list">
-                {visibleEntries.map((entry, idx) => {
-                  const durMs = Math.max(0, entry.end - entry.start);
-                  const isLiveNewest =
-                    idx === 0 &&
-                    date === today &&
-                    entry.kind === "active" &&
-                    onlineDeviceNames.has(entry.device);
-                  const durText =
-                    entry.kind === "point"
-                      ? "单次记录"
-                      : isLiveNewest
-                        ? "记录中"
-                        : durMs < 60_000
-                          ? "不足 1 分钟"
-                          : durationLabel(durMs);
-                  return (
-                    <li key={entry.id}>
-                      <time>{clock.format(entry.start)}</time>
-                      <span className="overview-rail" aria-hidden="true">
-                        <span className="overview-dot" />
-                        <span className="overview-line" />
-                      </span>
-                      <div>
-                        <strong title={entry.name}>{entry.name}</strong>
-                        <span title={entry.detail || entry.device}>
-                          {entry.device} · {durText}
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
+                {visibleEntries.map((entry) => (
+                  <li key={entry.id}>
+                    <time>{clock.format(entry.start)}</time>
+                    <div>
+                      <strong title={entry.name}>{entry.name}</strong>
+                      <span title={entry.device}>{entry.device}</span>
+                    </div>
+                    <span className="overview-entry-duration">
+                      {entry.kind === "point" ? "单次记录" : durationLabel(entry.end - entry.start)}
+                    </span>
+                  </li>
+                ))}
               </ol>
-            ) : (
-              <p className="overview-empty">所选范围暂无活动记录</p>
-            )}
+            ) : <p className="overview-empty">所选范围暂无活动记录</p>}
+            <button type="button" className="journal-text-button overview-open-timeline" onClick={() => onTimeline(deviceId)}>
+              {deviceId ? "查看设备时间线" : "查看完整时间线"} <ArrowRight size={14} aria-hidden="true" />
+            </button>
           </div>
         </section>
-
-        <section className="overview-section" aria-labelledby="overview-apps-title">
-          <div className="overview-section-heading">
+        <section aria-labelledby="overview-apps-title">
+          <header className="overview-section-heading">
             <h2 id="overview-apps-title">时间花在哪里</h2>
             <span>所选日期</span>
-          </div>
+          </header>
           <div className="overview-card overview-breakdown">
             {applications.length ? (
               <ul>
@@ -416,17 +292,11 @@ export function JournalOverview({
                       <span>{app.app_name}</span>
                       <strong>{durationLabel(app.duration_ms)}</strong>
                     </div>
-                    <progress
-                      value={app.duration_ms}
-                      max={applications[0].duration_ms}
-                      aria-label={app.app_name}
-                    />
+                    <progress value={app.duration_ms} max={applications[0].duration_ms} aria-label={app.app_name} />
                   </li>
                 ))}
               </ul>
-            ) : (
-              <p className="overview-empty">所选范围暂无使用时长</p>
-            )}
+            ) : <p className="overview-empty">所选范围暂无使用时长</p>}
           </div>
         </section>
       </div>

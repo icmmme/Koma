@@ -1,24 +1,19 @@
 .journal-overview .journal-topline-overview {
-  display: none;
+  min-height: 42px;
+  border-bottom: 0;
+  margin-bottom: 13px;
 }
 
-@media (max-width: 820px) {
-  .journal-overview .journal-topline-overview {
-    display: flex;
-    min-height: 44px;
-    border-bottom: 0;
-    margin-bottom: 6px;
-  }
-  .journal-overview .journal-topline-overview h1 {
-    color: var(--text);
-    font-size: 16px;
-    font-weight: 600;
-  }
+.journal-overview .journal-topline-overview h1 {
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 650;
+  flex-shrink: 0;
 }
 
 .overview-summary {
   display: grid;
-  grid-template-columns: 1fr 1.15fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   overflow: clip;
   background: var(--card-bg);
   border: 1px solid var(--border);
@@ -30,7 +25,7 @@
   align-content: start;
   gap: 6px;
   min-width: 0;
-  padding: 16px 20px;
+  padding: 19px 20px;
 }
 
 .overview-summary > * + * {
@@ -50,13 +45,18 @@
 }
 
 .overview-summary span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 13px;
 }
+
+.overview-summary > button span svg { flex-shrink: 0; }
 
 .overview-summary p {
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -79,7 +79,7 @@
 }
 
 .overview-section {
-  margin-top: 20px;
+  margin-top: 24px;
   min-width: 0;
 }
 
@@ -92,7 +92,7 @@
 }
 
 .overview-section-heading h2 {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 650;
   line-height: 1.3;
   color: var(--text);
@@ -100,14 +100,23 @@
 
 .overview-section-heading span {
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 12px;
 }
+.overview-section-heading button { font-size: 13px; }
+.overview-health-actions {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-width: 0;
+}
+.overview-health-actions button { white-space: nowrap; }
 
 .overview-device-grid {
   display: grid;
-  --card-gap: 10px;
-  grid-template-columns: repeat(auto-fill, minmax(max(164px, calc((100% - 4 * var(--card-gap)) / 5)), 1fr));
-  gap: var(--card-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 164px), min(100%, 218px)));
+  gap: 10px;
 }
 
 .overview-health-grid {
@@ -127,7 +136,7 @@
   text-align: start;
   padding: 12px 14px;
   min-width: 0;
-  min-height: 108px;
+  min-height: 115px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -142,7 +151,7 @@
 
 .overview-device-card.is-selected {
   border-color: var(--journal-active);
-  background: #fbfaf6;
+  background: var(--sage-tint);
 }
 
 .overview-device-meta {
@@ -151,7 +160,7 @@
   justify-content: space-between;
   gap: 7px;
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 12px;
   margin-bottom: 4px;
 }
 
@@ -177,8 +186,8 @@
   background: var(--sage);
 }
 
-.overview-device-card strong {
-  font-size: 13.5px;
+.overview-device-name {
+  font-size: 15px;
   font-weight: 650;
   overflow-wrap: anywhere;
   color: var(--text);
@@ -190,25 +199,27 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: 12px;
+  min-width: 0;
 }
 
 .overview-device-foot {
   margin-top: auto;
   padding-top: 8px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
 
 .overview-health-card {
   min-width: 0;
+  min-height: 94px;
   padding: 13px 15px;
 }
 
-.overview-health-card dt {
+.overview-health-card dt, .overview-health-secondary dt {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -232,168 +243,115 @@
 }
 
 .overview-metric-detail {
-  display: grid;
-  gap: 2px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
 
-.overview-detail-grid {
+.journal .overview-health-secondary {
   display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
-  gap: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 9px;
 }
 
-.overview-activity-card,
-.overview-breakdown {
-  padding: 14px 16px;
+.overview-health-secondary > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 8px 15px;
 }
+
+.overview-health-secondary > div + div { border-inline-start: 1px solid var(--border); }
+.overview-health-secondary strong { font-size: 15px; font-variant-numeric: tabular-nums; }
 
 .overview-activity-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding-bottom: 12px;
-}
-
-.overview-inline-date,
-.overview-activity-tools select,
-.overview-today-btn {
-  color: var(--text);
-  background: var(--card-bg);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  min-height: 32px;
-  font-size: 12px;
-}
-
-.overview-inline-date {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-
-.overview-inline-date svg {
-  color: var(--muted);
-}
-
-.overview-inline-date input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
+  gap: 7px;
+  min-width: 0;
+  margin-bottom: 8px;
 }
 
 .overview-activity-tools select {
-  flex: 1 1 160px;
-  min-width: 120px;
-  max-width: 220px;
-  padding: 4px 10px;
+  min-height: 34px;
+  min-width: 104px;
+  max-width: min(100%, 180px);
+  padding: 4px 8px;
+  color: var(--text);
+  background: var(--card-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  font-size: 13px;
 }
 
-.overview-today-btn {
-  padding: 0 14px;
+.overview-activity-tools .journal-dates { min-height: 34px; margin-inline-start: 0; }
+.overview-activity-tools .journal-dates > * { min-height: 32px; }
+
+.overview-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
 }
 
-.overview-today-btn:not(:disabled):hover,
-.overview-inline-date:hover,
-.overview-activity-tools select:hover {
-  border-color: var(--journal-active);
+.overview-activity-card,
+.overview-breakdown {
+  min-width: 0;
+  padding: 12px 14px;
 }
 
-.overview-today-btn:disabled {
-  color: var(--faint);
-  opacity: 0.72;
-}
+.overview-open-timeline { margin-top: 8px; }
 
 .overview-activity-list {
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 440px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
 }
 
 .overview-activity-list li {
   display: grid;
-  grid-template-columns: 42px 14px minmax(0, 1fr);
+  grid-template-columns: 35px minmax(0, 1fr) auto;
   align-items: start;
-  gap: 10px;
-  padding: 2px 0;
+  gap: 8px;
+  padding: 6px 0;
 }
 
+.overview-activity-list li + li { border-top: 1px solid var(--border); }
+.overview-activity-list li:last-child { padding-bottom: 0; }
 .overview-activity-list time {
-  font: 12px/1.6 var(--journal-mono);
-  color: var(--faint);
-  padding-top: 2px;
+  font: 12px/1.55 var(--journal-mono);
+  color: var(--muted);
 }
 
-.overview-rail {
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding-top: 8px;
-}
-
-.overview-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--coral);
-}
-
-.overview-line {
-  width: 1px;
-  flex: 1;
-  min-height: 16px;
-  margin-top: 5px;
-  background: var(--journal-grid);
-}
-
-.overview-activity-list li:last-child .overview-line {
-  background: linear-gradient(to bottom, var(--journal-grid), transparent);
-}
-
-.overview-activity-list li > div {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-  padding-bottom: 12px;
-}
+.overview-activity-list li > div { min-width: 0; display: grid; gap: 2px; }
 
 .overview-activity-list strong {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--text);
+}
+
+.overview-activity-list li > div > span,
+.overview-activity-list strong {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.overview-activity-list li > div > span {
-  color: var(--faint);
-  font-size: 11.5px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+.overview-activity-list li > div > span,
+.overview-entry-duration { color: var(--muted); font-size: 12px; }
+.overview-entry-duration { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
+.overview-breakdown { display: flex; flex-direction: column; }
 .overview-breakdown ul {
   display: grid;
-  gap: 12px;
+  flex: 1;
+  align-content: space-evenly;
+  gap: 11px;
+  padding-block: 2px;
 }
 
 .overview-breakdown li > div {
@@ -404,14 +362,14 @@
 }
 
 .overview-breakdown li span {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .overview-breakdown li strong {
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 550;
   color: var(--muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -419,9 +377,9 @@
 
 .overview-breakdown progress {
   display: block;
-  margin-top: 7px;
+  margin-top: 6px;
   width: 100%;
-  height: 3px;
+  height: 4px;
   appearance: none;
   border: 0;
   border-radius: 6px;
@@ -444,40 +402,43 @@
   border-radius: inherit;
 }
 
-.overview-empty {
-  padding: 15px;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.overview-card .overview-empty {
-  padding-inline: 0;
-}
-
-@media (max-width: 960px) {
-  .overview-health-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .overview-detail-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-}
+.overview-empty { padding: 15px; color: var(--muted); font-size: 13px; }
+.overview-card .overview-empty { padding-inline: 0; }
 
 @media (max-width: 640px) {
-  .overview-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .journal-overview .journal-topline-overview { flex-wrap: wrap; gap: 8px; }
+  .journal-overview .journal-topline-overview .journal-dates {
+    margin-inline-start: auto;
   }
+  .overview-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-summary > * { padding: 12px; }
   .overview-summary > button {
     grid-column: 1 / -1;
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
     border-inline-start: 0;
     border-top: 1px solid var(--border);
   }
+  .overview-summary > button strong { justify-self: end; font-size: 17px; }
+  .overview-summary > button p { grid-column: 1 / -1; }
+  .overview-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .overview-device-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
   }
-  .overview-device-card {
-    min-height: 118px;
-    padding: 12px;
+  .overview-device-card { padding: 11px; }
+  .overview-device-foot { padding-top: 4px; }
+  .overview-health-card { padding: 12px; }
+}
+
+@media (max-width: 820px) {
+  .overview-health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 400px) {
+  .journal-overview .journal-topline-overview .journal-dates {
+    flex-basis: 100%;
+    justify-content: space-between;
   }
+  .overview-section-heading { column-gap: 8px; }
+  .overview-section-heading h2 { flex-shrink: 0; }
 }
