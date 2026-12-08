@@ -32,6 +32,7 @@ use settings::{
     save_settings_file, PrivacySettingsDto, PrivacySettingsPatch,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1720,6 +1721,18 @@ fn spawn_fullscreen_watcher(
 pub fn run() {
     let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
 
+    // Single-instance guard: if Koma is already running, ask it to show/focus main window and exit.
+    let single_instance_listener = match TcpListener::bind("127.0.0.1:18766") {
+        Ok(listener) => Some(listener),
+        Err(_) => {
+            let _ = TcpStream::connect_timeout(
+                &"127.0.0.1:18766".parse().expect("valid loopback addr"),
+                Duration::from_millis(400),
+            );
+            return;
+        }
+    };
+
     let dir = data_dir();
     let db_path = dir.join("driftguard.db");
     let settings_path = dir.join("settings.json");
@@ -1767,6 +1780,32 @@ pub fn run() {
         .manage(state)
         .setup(move |app| {
             let handle = app.handle().clone();
+
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+                let close_win = win.clone();
+                win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = close_win.hide();
+                    }
+                });
+            }
+
+            if let Some(listener) = single_instance_listener {
+                let wake_handle = handle.clone();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming().flatten() {
+                        drop(stream);
+                        let h = wake_handle.clone();
+                        let _ = wake_handle.run_on_main_thread(move || {
+                            let _ = ensure_main_panel(&h);
+                        });
+                    }
+                });
+            }
 
             // Build system tray menu
             let i_main = MenuItem::with_id(app, "open_main", "打开主面板", true, None::<&str>)?;

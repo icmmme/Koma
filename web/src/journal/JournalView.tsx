@@ -406,8 +406,24 @@ export function JournalView({
     date: string | null; origin: string; desktopAuth: boolean; attempt: number; bundle: JournalBundle | null; error: string;
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [pollTick, setPollTick] = useState(0);
   const [hour, setHour] = useState<number | null>(null);
   const [deviceId, setDeviceId] = useState("");
+
+  useEffect(() => {
+    if (!origin) return;
+    const timer = window.setInterval(() => setPollTick((n) => n + 1), 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setPollTick((n) => n + 1);
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [origin]);
 
   useEffect(() => {
     if (!origin) return;
@@ -427,16 +443,24 @@ export function JournalView({
       if (abort.signal.reason === "cleanup") return;
       const message = abort.signal.aborted || error instanceof TypeError ? "无法连接监测服务"
         : error instanceof Error ? error.message : "监测服务暂时无法读取";
-      setRequest({ date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle: null, error: message });
+      setRequest((prev) => {
+        if (prev && prev.date === selectedDate && prev.origin === origin
+          && prev.desktopAuth === desktopHasPrivateCloud && prev.bundle) {
+          return prev;
+        }
+        return { date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle: null, error: message };
+      });
     }).finally(() => window.clearTimeout(timeout));
     return () => {
       abort.abort("cleanup");
       window.clearTimeout(timeout);
     };
-  }, [origin, desktopHasPrivateCloud, selectedDate, attempt]);
+  }, [origin, desktopHasPrivateCloud, selectedDate, attempt, pollTick]);
 
   const currentRequest = request?.date === selectedDate && request.origin === origin
-    && request.desktopAuth === desktopHasPrivateCloud && request.attempt === attempt ? request : null;
+    && request.desktopAuth === desktopHasPrivateCloud && (request.attempt === attempt || Boolean(request.bundle))
+    ? request
+    : null;
   const timeZone = currentRequest?.bundle?.day.tz || (desktop ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Shanghai");
   const today = dateInZone(Date.now(), timeZone);
   const date = selectedDate ?? currentRequest?.bundle?.day.date ?? today;

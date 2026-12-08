@@ -10,9 +10,11 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tracing::{debug, warn};
 
-const HEARTBEAT_INTERVAL_SECS: u64 = 30;
-const ACTIVITY_SYNC_EVERY_N_TICKS: u32 = 3; // every 90s
+const HEARTBEAT_INTERVAL_SECS: u64 = 60;
+const ACTIVITY_SYNC_EVERY_N_TICKS: u32 = 3; // every 180s
 const MAX_SEGMENTS_PER_BATCH: usize = 200;
+const MIN_CLOUD_SEGMENT_MS: i64 = 2_000;
+const INCREMENTAL_OVERLAP_MS: i64 = 5 * 60_000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CloudSyncResultDto {
@@ -163,6 +165,7 @@ fn build_heartbeat_body(
 fn collect_today_segments(
     state: &DesktopState,
     settings: &PrivacySettingsDto,
+    since_end_ms: Option<i64>,
 ) -> Result<Vec<CloudSegmentPayload>, String> {
     let today = Local::now().date_naive();
     let now_ms = now_utc_and_mono().0.as_i64();
@@ -215,7 +218,13 @@ fn collect_today_segments(
     let mut payloads: Vec<CloudSegmentPayload> = day
         .segments
         .iter()
-        .filter(|seg: &&Segment| seg.end_utc_ms.0 > seg.start_utc_ms.0)
+        .filter(|seg: &&Segment| seg.end_utc_ms.0 - seg.start_utc_ms.0 >= MIN_CLOUD_SEGMENT_MS)
+        .filter(|seg: &&Segment| match since_end_ms {
+            Some(cutoff) if cutoff > 0 => {
+                seg.end_utc_ms.0 > cutoff.saturating_sub(INCREMENTAL_OVERLAP_MS)
+            }
+            _ => true,
+        })
         .map(|seg| {
             let block_match = settled_blocks.iter().find(|b| {
                 seg.start_utc_ms.0 >= b.block.start_utc_ms.0
@@ -348,9 +357,14 @@ async fn post_today_activity(
     settings: &PrivacySettingsDto,
     base_url: &str,
     token: &str,
-) -> Result<usize, String> {
-    let segments = collect_today_segments(state, settings)?;
+    since_end_ms: Option<i64>,
+) -> Result<(usize, Option<i64>), String> {
+    let segments = collect_today_segments(state, settings, since_end_ms)?;
     let total = segments.len();
+    if total == 0 {
+        return Ok((0, since_end_ms));
+    }
+    let max_end_ms = segments.iter().map(|s| s.end_utc_ms).max();
     for chunk in segments.chunks(MAX_SEGMENTS_PER_BATCH) {
         let payload = CloudActivityBatchPayload {
             device_id: &settings.cloud_device_id,
@@ -369,7 +383,7 @@ async fn post_today_activity(
             return Err(format!("activity sync HTTP {}", resp.status()));
         }
     }
-    Ok(total)
+    Ok((total, max_end_ms))
 }
 
 /// Immediately sync current heartbeat + today's redacted segments to the configured Worker.
@@ -383,7 +397,8 @@ pub async fn trigger_cloud_sync_now_inner(
         .map_err(|e| format!("http client init failed: {e}"))?;
 
     post_heartbeat(&client, state, &settings, &base_url, &token).await?;
-    let synced_segments = post_today_activity(&client, state, &settings, &base_url, &token).await?;
+    let (synced_segments, _) =
+        post_today_activity(&client, state, &settings, &base_url, &token, None).await?;
 
     Ok(CloudSyncResultDto {
         ok: true,
@@ -448,10 +463,17 @@ pub fn spawn_cloud_sync_worker(app: AppHandle) {
         };
         let mut ticker = tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
         let mut tick_count: u32 = 0;
+        let mut last_synced_date = Local::now().format("%Y-%m-%d").to_string();
+        let mut last_synced_end_ms: i64 = 0;
 
         loop {
             ticker.tick().await;
             tick_count = tick_count.wrapping_add(1);
+            let today_str = Local::now().format("%Y-%m-%d").to_string();
+            if today_str != last_synced_date {
+                last_synced_date = today_str;
+                last_synced_end_ms = 0;
+            }
             let st = app.state::<DesktopState>();
             let settings = st.current_settings();
             if !settings.cloud_sync_enabled {
@@ -466,8 +488,18 @@ pub fn spawn_cloud_sync_worker(app: AppHandle) {
                 continue;
             }
             if tick_count % ACTIVITY_SYNC_EVERY_N_TICKS == 1 {
-                match post_today_activity(&client, &st, &settings, &base_url, &token).await {
-                    Ok(count) => debug!(segments = count, "cloud activity sync completed"),
+                let cutoff = if last_synced_end_ms > 0 {
+                    Some(last_synced_end_ms)
+                } else {
+                    None
+                };
+                match post_today_activity(&client, &st, &settings, &base_url, &token, cutoff).await {
+                    Ok((count, next_end)) => {
+                        if let Some(end_ms) = next_end {
+                            last_synced_end_ms = last_synced_end_ms.max(end_ms);
+                        }
+                        debug!(segments = count, "cloud activity sync completed");
+                    }
                     Err(err) => warn!(%err, "cloud activity sync failed"),
                 }
             }

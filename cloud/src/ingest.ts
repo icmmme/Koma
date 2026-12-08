@@ -223,7 +223,12 @@ export async function ingestActivity(
                plan_name = excluded.plan_name,
                is_idle = excluded.is_idle,
                is_blacklisted = excluded.is_blacklisted,
-               updated_utc_ms = excluded.updated_utc_ms`
+               updated_utc_ms = excluded.updated_utc_ms
+             WHERE excluded.end_utc_ms > activity_segments.end_utc_ms
+                OR excluded.app_name != activity_segments.app_name
+                OR excluded.title != activity_segments.title
+                OR excluded.is_idle != activity_segments.is_idle
+                OR excluded.is_blacklisted != activity_segments.is_blacklisted`
           )
           .bind(
             deviceId,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -160,7 +161,38 @@ def _extract_activity_rows(section_obj) -> list[dict]:
     return []
 
 
-def sync_once(cfg: dict, days: int = 2) -> dict:
+def load_bridge_state(repo_root: Path) -> dict:
+    state_path = repo_root / "cloud" / ".huawei-health-state.local.json"
+    if not state_path.exists():
+        return {"last_hr_ts_ms": 0, "day_hashes": {}}
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "last_hr_ts_ms": int(data.get("last_hr_ts_ms") or 0),
+                "day_hashes": dict(data.get("day_hashes") or {}),
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"last_hr_ts_ms": 0, "day_hashes": {}}
+
+
+def save_bridge_state(repo_root: Path, state: dict) -> None:
+    state_path = repo_root / "cloud" / ".huawei-health-state.local.json"
+    day_hashes = dict(state.get("day_hashes") or {})
+    if len(day_hashes) > 14:
+        for old_key in sorted(day_hashes.keys())[:-14]:
+            day_hashes.pop(old_key, None)
+    payload = {"last_hr_ts_ms": int(state.get("last_hr_ts_ms") or 0), "day_hashes": day_hashes}
+    state_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def sync_once(
+    cfg: dict,
+    days: int = 2,
+    state: dict | None = None,
+    force_full: bool = False,
+) -> dict:
     now_ms = int(time.time() * 1000)
     raw = http_post_json(
         cfg["local_api_url"],
@@ -322,6 +354,11 @@ def sync_once(cfg: dict, days: int = 2) -> dict:
     ingest_token = cfg["ingest_token"]
     today_iso = dt.datetime.now(tz=TZ_SHANGHAI).strftime("%Y-%m-%d")
     posted_days = []
+    last_hr_ts_ms = int((state or {}).get("last_hr_ts_ms") or 0)
+    day_hashes: dict[str, str] = dict((state or {}).get("day_hashes") or {})
+    hr_cutoff = max(0, last_hr_ts_ms - 5 * 60_000) if (last_hr_ts_ms > 0 and not force_full) else 0
+    max_sent_hr_ts = last_hr_ts_ms
+    skipped_days = 0
 
     for d_iso in sorted(per_day):
         bucket = per_day[d_iso]
@@ -335,8 +372,12 @@ def sync_once(cfg: dict, days: int = 2) -> dict:
         if steps_list:
             payload["steps"] = steps_list
         if bucket["heart_rate"]:
-            bucket["heart_rate"].sort(key=lambda x: x["timestamp"])
-            payload["heart_rate"] = bucket["heart_rate"]
+            hr_items = sorted(bucket["heart_rate"], key=lambda x: x["timestamp"])
+            if hr_cutoff > 0:
+                hr_items = [item for item in hr_items if item["timestamp"] > hr_cutoff]
+            if hr_items:
+                payload["heart_rate"] = hr_items
+                max_sent_hr_ts = max(max_sent_hr_ts, hr_items[-1]["timestamp"])
         if bucket["spo2"]:
             bucket["spo2"].sort(key=lambda x: x["timestamp"])
             payload["spo2"] = bucket["spo2"]
@@ -351,8 +392,23 @@ def sync_once(cfg: dict, days: int = 2) -> dict:
         if bucket["band_updated_utc_ms"] > 0:
             payload["band_updated_utc_ms"] = bucket["band_updated_utc_ms"]
 
+        payload_hash = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if not force_full and day_hashes.get(d_iso) == payload_hash:
+            skipped_days += 1
+            continue
+
         res = http_post_json(f"{koma_base}/api/health", ingest_token, payload, timeout=60)
-        posted_days.append({"date": d_iso, "ok": res.get("ok", False), "hr_count": len(bucket["heart_rate"])})
+        if res.get("ok"):
+            day_hashes[d_iso] = payload_hash
+        posted_days.append(
+            {"date": d_iso, "ok": res.get("ok", False), "hr_count": len(payload.get("heart_rate", []))}
+        )
+
+    if state is not None:
+        state["last_hr_ts_ms"] = max_sent_hr_ts
+        state["day_hashes"] = day_hashes
 
     today_steps = per_day[today_iso]["steps_total"] if today_iso in per_day else 0
     is_sleeping_now = latest_sleep_end > 0 and (now_ms - latest_sleep_end) < 15 * 60_000
@@ -367,6 +423,7 @@ def sync_once(cfg: dict, days: int = 2) -> dict:
 
     return {
         "posted_days": posted_days,
+        "skipped_days": skipped_days,
         "latest_band_ts": latest_band_ts,
         "status_text": status_text,
     }
@@ -375,23 +432,31 @@ def sync_once(cfg: dict, days: int = 2) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Sync once and exit")
+    parser.add_argument("--full", action="store_true", help="Force full upload ignoring local watermark")
     parser.add_argument("--days", type=int, default=2, help="Number of recent days to pull")
-    parser.add_argument("--interval", type=int, default=900, help="Polling interval in seconds")
+    parser.add_argument("--interval", type=int, default=1800, help="Polling interval in seconds")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
     cfg = load_config(repo_root)
+    state = load_bridge_state(repo_root)
 
     if args.once:
-        out = sync_once(cfg, days=args.days)
+        out = sync_once(cfg, days=args.days, state=state, force_full=args.full)
+        save_bridge_state(repo_root, state)
         print(json.dumps(out, ensure_ascii=False), flush=True)
         return
 
     print(f"Huawei Health -> Koma bridge started (interval={args.interval}s)", flush=True)
     while True:
         try:
-            out = sync_once(cfg, days=args.days)
-            print(f"[{dt.datetime.now().strftime('%H:%M:%S')}] synced: {out.get('status_text')}", flush=True)
+            out = sync_once(cfg, days=args.days, state=state, force_full=args.full)
+            save_bridge_state(repo_root, state)
+            print(
+                f"[{dt.datetime.now().strftime('%H:%M:%S')}] synced: {out.get('status_text')} "
+                f"(posted={len(out.get('posted_days', []))}, skipped={out.get('skipped_days', 0)})",
+                flush=True,
+            )
         except (urllib.error.URLError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
             print(f"[{dt.datetime.now().strftime('%H:%M:%S')}] sync error: {exc}", file=sys.stderr, flush=True)
         time.sleep(max(60, args.interval))

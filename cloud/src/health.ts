@@ -351,6 +351,22 @@ export async function ingestHealthPayload(
     }));
 
     const merged = mergeSleepSessionList(existingSessions, incomingSessions);
+    const serializeSleep = (list: NormalizedSleepSession[]) =>
+      JSON.stringify(
+        list.map((s) => [
+          s.start_utc_ms,
+          s.end_utc_ms,
+          s.duration_min,
+          s.deep_min,
+          s.light_min,
+          s.rem_min,
+          s.awake_min,
+          s.score,
+        ])
+      );
+    if (serializeSleep(existingSessions) === serializeSleep(merged)) {
+      continue;
+    }
     const statements: D1PreparedStatement[] = [
       db.prepare("DELETE FROM sleep_sessions WHERE wake_date_iso = ?1").bind(wakeDateIso),
     ];
@@ -508,7 +524,9 @@ export async function ingestHealthPayload(
                  avg_bpm = excluded.avg_bpm,
                  min_bpm = excluded.min_bpm,
                  max_bpm = excluded.max_bpm,
-                 sample_count = excluded.sample_count`
+                 sample_count = excluded.sample_count
+               WHERE excluded.latest_ts_utc_ms > health_hr_buckets.latest_ts_utc_ms
+                  OR excluded.sample_count > health_hr_buckets.sample_count`
             )
             .bind(
               b.date_iso,
@@ -625,43 +643,62 @@ export async function ingestHealthPayload(
     workouts = [...byId.values()].slice(0, 128);
   }
 
-  await db
-    .prepare(
-      `INSERT INTO health_daily
-        (date_iso, steps, hourly_steps_json, active_calories, total_calories, distance_m, resting_hr, spo2_latest, spo2_utc_ms, stress_latest, band_battery_pct, band_updated_utc_ms, workouts_json, updated_utc_ms)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-       ON CONFLICT(date_iso) DO UPDATE SET
-         steps = excluded.steps,
-         hourly_steps_json = excluded.hourly_steps_json,
-         active_calories = excluded.active_calories,
-         total_calories = excluded.total_calories,
-         distance_m = excluded.distance_m,
-         resting_hr = excluded.resting_hr,
-         spo2_latest = excluded.spo2_latest,
-         spo2_utc_ms = excluded.spo2_utc_ms,
-         stress_latest = excluded.stress_latest,
-         band_battery_pct = excluded.band_battery_pct,
-         band_updated_utc_ms = excluded.band_updated_utc_ms,
-         workouts_json = excluded.workouts_json,
-         updated_utc_ms = excluded.updated_utc_ms`
-    )
-    .bind(
-      dateIso,
-      steps,
-      JSON.stringify(hourlySteps),
-      activeCalories,
-      totalCalories,
-      distanceM,
-      restingHr,
-      spo2Latest,
-      spo2UtcMs,
-      stressLatest,
-      bandBatteryPct,
-      bandUpdatedUtcMs,
-      JSON.stringify(workouts),
-      nowMs
-    )
-    .run();
+  const nextHourlyJson = JSON.stringify(hourlySteps);
+  const nextWorkoutsJson = JSON.stringify(workouts);
+  const dailyChanged =
+    !existingDaily ||
+    existingDaily.steps !== steps ||
+    existingDaily.hourly_steps_json !== nextHourlyJson ||
+    existingDaily.active_calories !== activeCalories ||
+    existingDaily.total_calories !== totalCalories ||
+    existingDaily.distance_m !== distanceM ||
+    existingDaily.resting_hr !== restingHr ||
+    existingDaily.spo2_latest !== spo2Latest ||
+    existingDaily.spo2_utc_ms !== spo2UtcMs ||
+    existingDaily.stress_latest !== stressLatest ||
+    existingDaily.band_battery_pct !== bandBatteryPct ||
+    existingDaily.band_updated_utc_ms !== bandUpdatedUtcMs ||
+    existingDaily.workouts_json !== nextWorkoutsJson;
+
+  if (dailyChanged) {
+    await db
+      .prepare(
+        `INSERT INTO health_daily
+          (date_iso, steps, hourly_steps_json, active_calories, total_calories, distance_m, resting_hr, spo2_latest, spo2_utc_ms, stress_latest, band_battery_pct, band_updated_utc_ms, workouts_json, updated_utc_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(date_iso) DO UPDATE SET
+           steps = excluded.steps,
+           hourly_steps_json = excluded.hourly_steps_json,
+           active_calories = excluded.active_calories,
+           total_calories = excluded.total_calories,
+           distance_m = excluded.distance_m,
+           resting_hr = excluded.resting_hr,
+           spo2_latest = excluded.spo2_latest,
+           spo2_utc_ms = excluded.spo2_utc_ms,
+           stress_latest = excluded.stress_latest,
+           band_battery_pct = excluded.band_battery_pct,
+           band_updated_utc_ms = excluded.band_updated_utc_ms,
+           workouts_json = excluded.workouts_json,
+           updated_utc_ms = excluded.updated_utc_ms`
+      )
+      .bind(
+        dateIso,
+        steps,
+        nextHourlyJson,
+        activeCalories,
+        totalCalories,
+        distanceM,
+        restingHr,
+        spo2Latest,
+        spo2UtcMs,
+        stressLatest,
+        bandBatteryPct,
+        bandUpdatedUtcMs,
+        nextWorkoutsJson,
+        nowMs
+      )
+      .run();
+  }
 
   return { date: dateIso, updated_dates: [...touchedDates] };
 }

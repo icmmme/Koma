@@ -17,3 +17,4 @@ __pycache__/
 .DS_Store
 Thumbs.db
 cloud/.huawei-health.local.json
+cloud/.huawei-health-state.local.json
