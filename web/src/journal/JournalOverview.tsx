@@ -9,6 +9,7 @@ const relativeTime = new Intl.RelativeTimeFormat("zh-CN");
 const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;
+const previewLimit = 8;
 
 function lastSeen(timestamp: number, now: number): string {
   if (!timestamp) return "暂无记录";
@@ -201,8 +202,8 @@ export function JournalOverview({
   const lanes = selectedDay.swimlanes.filter((lane) => isActivityDevice(lane) && (!deviceId || lane.device_id === deviceId));
   const items = lanes.flatMap((lane) => lane.segments);
   const entries = journalEntries(items, lanes).filter((entry) => entry.kind !== "idle");
-  const visibleEntries = entries.slice(0, 4);
-  const applications = appBreakdown(items).slice(0, 3);
+  const visibleEntries = entries.slice(0, previewLimit);
+  const applications = appBreakdown(items).slice(0, previewLimit);
   const history = stats.span_days > 0 ? slashDateNoPad(stats.first_date) : null;
   const local = source === "local";
   const storageValue = local ? (retentionDays > 0 ? `${retentionDays} 天` : "长期保留") : history ?? "—";
@@ -289,7 +290,7 @@ export function JournalOverview({
                 {applications.map((app) => (
                   <li key={app.app_name}>
                     <div>
-                      <span>{app.app_name}</span>
+                      <span title={app.app_name}>{app.app_name}</span>
                       <strong>{durationLabel(app.duration_ms)}</strong>
                     </div>
                     <progress value={app.duration_ms} max={applications[0].duration_ms} aria-label={app.app_name} />

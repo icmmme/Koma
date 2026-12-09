@@ -281,13 +281,18 @@ function Records({ day, hour, deviceId, chooseDevice, clock, scale, exportRecord
           {(breakdown.length > 0 || hasIdle) && <div className="journal-record-controls">
             {breakdown.length > 0 && (
               <details className="journal-breakdown">
-                <summary>应用使用时长</summary>
-                <ul>{breakdown.map((app) => (
+                <summary>
+                  <ChevronRight size={14} aria-hidden="true" />
+                  <span>应用使用时长</span>
+                  <span className="journal-breakdown-count">{number.format(breakdown.length)} 个应用</span>
+                </summary>
+                <ol>{breakdown.map((app) => (
                   <li key={app.app_name}>
-                    <span>{app.app_name}</span> <b>{durationLabel(app.duration_ms)}</b>
-                    <progress max={breakdown[0].duration_ms} value={app.duration_ms} aria-label={app.app_name} />
+                    <span>{app.app_name}</span>
+                    <strong>{durationLabel(app.duration_ms)}</strong>
+                    <progress max={breakdown[0].duration_ms} value={app.duration_ms} aria-hidden="true" />
                   </li>
-                ))}</ul>
+                ))}</ol>
               </details>
             )}
             {hasIdle && (
