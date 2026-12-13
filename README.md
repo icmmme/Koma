@@ -1,131 +1,61 @@
 <div align="center">
-  <img src="web/public/favicon.svg" alt="Koma Logo" width="76" height="76" />
+  <img src="web/public/favicon.svg" alt="" width="64" height="64" />
   <h1>Koma</h1>
-  <p><strong>每一帧专注，连成一天。</strong></p>
-  <p>写代码、查资料、改文档。散落在桌面窗口里的片段，静默汇成一条配平的时间账本。</p>
+  <p>把电脑、手机和手环的记录放在同一天里看。</p>
   <p>
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
-    <img src="https://img.shields.io/badge/Core-Rust%20%2B%20SQLite%20WAL-DC623E?style=flat-square" alt="Rust + SQLite" />
-    <img src="https://img.shields.io/badge/Desktop-Tauri%202%20%2B%20React%2019-1C1B18?style=flat-square" alt="Tauri 2 + React 19" />
+    <a href="https://github.com/icmmme/Koma/releases/latest">下载 Windows 版</a> ·
+    <a href="#开始使用">开始使用</a> ·
+    <a href="docs/README.md">开发与维护</a>
   </p>
 </div>
 
----
+Koma 在 Windows 后台记录应用使用情况。打开时间线，点选一个小时，就能看到当时在用哪些应用、各用了多久。接入自己的同步服务后，还可以对照手机活动、位置和手环记录。
 
-**Koma**（原代号 DriftGuard）是一个常驻桌面的本地优先个人时间账本。打开即开始记录，后台自动把电脑使用时间归入你的长期目标——无需手动启停计时器，也不必事后逐条录入。
+![Koma 的我的设备页，展示设备状态、身体指标、最近活动与应用用时排行。图中为示例数据。](docs/images/overview.png)
 
-产品保持克制与冷静：**只做真实记录、归属回顾与轻量边界控制，不做分心弹窗、效率打分或道德催促。**
+## 开始使用
 
-## 核心理念
+1. 在 [最新版本](https://github.com/icmmme/Koma/releases/latest) 的 **Assets** 中下载以 `_x64-setup.exe` 结尾的安装包，适用于 Windows 10 / 11 x64。
+2. 启动 Koma，在「我的设备」查看本机活动。本机记录可直接使用，无需配置同步服务。
+3. 点击「时间线」，切换日期并点选时段。展开「应用记录」下的「应用使用时长」，即可查看所选范围的完整排行。
 
-- **自动优先**：前台窗口采集与三层归属在后台静默完成，人工修正只是用来纠正单段账目或训练系统规则的可选反馈。
-- **单一归属 & 前端零算账**：同一时刻只有一个结算归属，日报各项之和恒等于当日电脑使用总时长；所有时长、跨午夜拆分与混合块切分全部由纯 Rust 核心引擎 `dg-core` 确定性计算，前端仅作展示。
-- **诚实呈现**：系统区分「暂定」与「已确定」，判断不了直接标为「待归类」，不把猜测当事实。
-- **最小外发 & 完全可审计**：本地规则和缓存优先，默认仅外发脱敏文本、不传截图；黑名单应用与临时「仅计时」模式只记时长不采内容，并提供外发审计日志逐条核验。
+关闭主窗口后，Koma 会留在系统托盘继续记录。单击托盘图标可以重新打开主面板。要结束记录，请在托盘菜单中选择「退出 Koma」。
 
----
+**更新已有安装**　打开「数据保存」，在页面底部点击「检查更新」。发现新版本后点击「安装更新」。
 
-## 主要特性
+## 如何读懂这一天
 
-### 1. 常驻极简浮窗（`KomaGlanceWidget`）
-浮窗随应用常驻，支持**全表面按住拖动**并自动记住位置，且在检测到全屏应用（游戏、全屏视频、PPT 演示等）时自动隐身、退出后恢复；切换到 Koma 自身窗口不会打断原有时间记录。全局快捷键 `Alt + D` 随时呼出或隐藏，双击即可打开主面板。
-
-| 形态 | 行为说明 |
+| 想看什么 | 去哪里看 |
 | --- | --- |
-| **顶边灵动岛** (`top_island`) | 吸附屏幕顶部居中，平时收成极窄胶囊，悬停展开今日进度与临时「仅计时」切换 |
-| **全局桌面小块** (`free`) | 置顶悬浮于桌面任意位置，全表面可拖并持久化坐标 |
-| **仅热键呼出** (`hotkey_only`) | 平时完全隐藏于系统托盘，按 `Alt + D` 随叫随到 |
+| 最近用了什么，时间主要花在哪里 | 「我的设备」并排显示最近 8 条活动和用时最长的 8 个应用。点击设备卡片可以筛选两栏。 |
+| 某个小时的完整排行 | 「时间线」中选择设备和小时，展开「应用使用时长」。列表按用时降序排列，最长的一项占满横条。 |
+| 每次使用的起止时间 | 在「时间线」查看逐条记录，按需勾选「显示空闲」。点击「导出设备记录」可保存当前范围的 CSV。 |
+| 当天走了多少步、睡了多久 | 「身体状态」显示分时步数、步行距离、实睡时长和最近测量。心率、血氧旁的时间是采样时间。 |
+| 哪些应用需要隐藏，记录保存在哪 | 在「数据保存」管理隐私排除，或点击「打开本地数据目录」。 |
 
-### 2. 主面板（Koma V4 静谧账本）：按需创建、关闭即销毁释放内存
-支持 **浅色 (`paper`)** 与 **暗色 (`dark`)** 两套外观，采用双栏响应式无边框桌面结构（`1140×760`，窄屏自动收起为抽屉导航）：
+同一个应用在不同设备上的用时会按显示名称合并。电脑和手机同时使用 10 分钟，选择「全部设备」时可累计为 20 分钟。单次解锁等事件会出现在时间线里，只有带时长的非空闲活动才计入排行。
 
-- **今天（`清单` / `时间轴` 双视图，快捷键 `V`）**：
-  - **可折叠「当日索引」**：上方嵌入真实时刻比例带（空白处诚实代表无记录时段），下方分上午 / 下午一键跳转定位。
-  - **清单视图**：按「待归类 / 目标账目 / 日常 / 仅计时」分组；支持**悬停快捷操作与右键菜单**直接归类或删除单段记录（经弹窗确认后彻底移除并同步扣减当日总时长），点开任一行也可就地展开抽屉操作（`1`–`9` 仅在焦点位于当前已展开片段内时生效，`Del` 删除当前段），改账后在底部居中弹出带 `撤销` 的非遮挡浮条（`Ctrl+Z` / `Z` 撤回）。
-  - **时间轴视图**：按分钟比例绘制真实垂直时段块与「无记录」空档，支持点击核对或右键快速改账与删除。
-- **目标账目管理（侧边栏 + 计划与规则）**：直接在侧边栏「目标账目」旁点击 `+` 弹窗新建目标，或悬停 `⋯` / 右键菜单对目标进行编辑线索与删除（删除目标时保留已记录时长），并在「计划与规则」页管理自动学到的本地规则缓存。
-- **外发与隐私**：三档外发级别（`纯本地` / `仅发脱敏文字` / `允许裁剪截图`）、黑名单应用进程管理（行内重复校验）、当日外发审计日志，以及浮窗形态切换与内置版本更新检查。
+<details>
+<summary>查看时间线与完整应用排行截图（示例数据）</summary>
 
-### 3. 分层自动归属引擎与隐私防护
-- **轻量采集层 (`dg-win` + `dg-runtime`)**：基于 Windows `SetWinEventHook` + 低成本兜底心跳与两级空闲/锁屏检测，结合自身 PID 跳过与进程/标题黑名单过滤。
-- **实时快归属 (`dg-core`)**：确定性规则表 → 防洗白/防污染规则缓存 → 本地词面匹配（BM25），几秒内给出「暂定」归属。
-- **深度批处理归属 (`dg-llm`)**：仅将时长较长且不确定的片段脱敏后批量提交 OpenAI 兼容模型，严格执行每日 Token/费用预算与外发审计落库。
-- **可选浏览器扩展 (`browser-ext/`)**：Chrome / Edge MV3 扩展，仅在本地 `127.0.0.1` 补充当前标签页域名与标题线索，无外网权限。
+![时间线按设备排列，展开的应用使用时长显示所选范围内各应用的累计用时。](docs/images/timeline.png)
 
----
+</details>
 
-## 项目结构
+## 多设备与隐私
 
-```text
-timanage/
-├── crates/
-│   ├── dg-core/          # 纯业务逻辑：状态机、活动块合并、归属结算、日汇总（#![forbid(unsafe_code)]，零 OS/IO 依赖）
-│   ├── dg-win/           # Windows 采集与桌面感知：前台窗口、空闲/锁屏/全屏检测（唯一允许 unsafe FFI）
-│   ├── dg-storage/       # SQLite (WAL) 存储层：schema 迁移、原始事件、计划/待办、修正、规则缓存与外发审计
-│   ├── dg-llm/           # 深度归属客户端：脱敏构建、预算守卫、OpenAI 兼容接口调用
-│   ├── dg-runtime/       # 采集运行时调度、live watch 广播、本地浏览器扩展 HTTP 桥接
-│   └── dg-cli/           # 无头 CLI：后台采集、日报查看、确定性回放、离线评测与批处理分析
-├── src-tauri/            # Tauri 2 Windows 桌面壳（Koma v0.1.1）：系统托盘、自动更新、无边框主面板与 24 个 IPC 命令
-├── web/                  # React 19 + TypeScript + Vite 前端：Koma V4 主面板（web/src/v4/）与纯观测浮窗（KomaGlanceWidget）
-├── browser-ext/          # 可选 Chrome / Edge MV3 扩展（补充浏览器标签页域名上下文）
-├── configs/              # 默认归属规则 (rules.toml) 与批处理分类提示词模板
-├── migrations/           # 统一递增式 SQLite 迁移脚本 (0001..0004)
-└── docs/                 # 产品设计、架构与工程规范、前端与 IPC 契约、ADR 决策记录
-```
+- **Windows 本机**　记录默认保存在 `%LOCALAPPDATA%\DriftGuard\driftguard.db`。目录沿用项目早期名称。临时需要隐藏内容时，可在托盘菜单选择「仅计时 15 分钟」。
+- **跨设备同步**　需要自建 [Cloudflare Worker 和 D1](cloud/)。在「数据保存 → 云端同步 → 配置」中填写服务地址、设备名称和上报密钥，启用并保存。使用 [Android 伴侣](android/) 时，连接同一服务并为手机分配独立的设备 ID。定位可选。
+- **手环记录**　[华为健康桥接脚本](scripts/huawei_health_bridge.py) 从已配置的健康数据源读取记录并上传到 Worker。数据可见时间取决于上游同步进度。
+- **公开视图**　知道服务地址的人可通过公开接口读取设备状态、应用活动和健康摘要。公开视图隐藏窗口标题和位置记录。分享服务地址前，请确认这些信息适合公开。
 
----
+## 参与开发
 
-## 快速开始
+前端可以用示例数据独立运行。在仓库根目录执行以下命令，然后打开 [本地预览](http://localhost:1420/)。
 
-### 方式一：直接安装 / 下载（开箱即用，推荐）
-前往 [GitHub Releases](https://github.com/icmmme/DriftGuard/releases/latest) 下载 `Koma` 安装包（支持桌面内置自动更新）或绿色便携包。
-
-> - 系统要求：Windows 10 / 11（系统默认自带 Edge WebView2）。
-> - 数据本地默认存储于 `%LOCALAPPDATA%\DriftGuard\driftguard.db`（兼容早期版本数据路径），无需 API Key 即可纯本地运行。
-
-### 方式二：从源码编译运行
-
-#### 1. 前端独立预览（浏览器 Mock 模式）
 ```powershell
-cd web
-pnpm.cmd install
-pnpm.cmd run dev
-# 浏览器打开 http://localhost:1420/
+pnpm.cmd --dir web install --frozen-lockfile
+pnpm.cmd --dir web run dev
 ```
 
-#### 2. 编译并运行独立 Windows 桌面应用
-```powershell
-pnpm.cmd --dir web run build
-cargo build -p driftguard-desktop --features custom-protocol
-.\target\debug\driftguard-desktop.exe
-```
-
-#### 3. 使用无头 CLI（采集、回放与外发审计）
-```powershell
-cargo run -p dg-cli -- run
-cargo run -p dg-cli -- plan add --name "个人产品" --keywords "koma,tauri" --repos "timanage"
-cargo run -p dg-cli -- summary
-cargo run -p dg-cli -- replay
-cargo run -p dg-cli -- outbound
-```
-
-#### 4. 开发校验与测试门禁
-```powershell
-pnpm.cmd --dir web run build
-pnpm.cmd --dir web run test
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
----
-
-## 文档索引
-
-- [产品设计（v2）](docs/DriftGuard-产品设计.md) — 产品定位、记账规则、分层归属与隐私边界
-- [架构与工程规范](docs/DriftGuard-架构与工程规范.md) — Crate 边界、数据流、确定性账本不变量与防退化规范
-- [前端设计与 IPC 契约](docs/DriftGuard-前端设计与IPC契约.md) — V4 界面结构、窗口生命周期与 21 个实际 Tauri Commands 契约
-- [ADR 0001：阶段 0 工作区基础设施](docs/adr/0001-stage0-workspace-foundation.md)
-- [ADR 0002：DPAPI 与 SQLCipher 延后决策](docs/adr/0002-dpapi-and-sqlcipher-deferral.md)
-- [ADR 0003：更名 Koma、浮窗收敛与 V4 账本界面](docs/adr/0003-koma-v4-ui-and-rebrand.md)
-- [浏览器扩展说明](browser-ext/README.md)
+[开发与维护指南](docs/README.md) 收录了 Windows 构建、项目结构、接口说明和发布检查。每版具体变更见 [GitHub Releases](https://github.com/icmmme/Koma/releases)。

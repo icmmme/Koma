@@ -48,7 +48,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Koma v__VERSION__"
-          releaseBody: "查看更新说明，Koma 客户端支持在「偏好设置 → 版本与更新」中一键自动更新。"
+          releaseBody: "首次安装请下载 Windows x64 安装包（文件名以 _x64-setup.exe 结尾）。已有 Koma 的用户可在「数据保存」页底部点击「检查更新」，然后选择「安装更新」。"
           releaseDraft: false
           prerelease: false
           args: --features custom-protocol

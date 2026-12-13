@@ -1,40 +1,41 @@
-# Koma 主界面设计交接
+# Koma 主界面交接
 
-## 当前设计
+[开发与维护](README.md) · [桌面 IPC 契约](DriftGuard-前端设计与IPC契约.md)
 
-- 首页「我的设备」是每日概览。顶部是在线设备、所选日期的使用时长和数据保存摘要，下方是设备卡片、身体状态、最近活动和按应用汇总的用时。
-- 「时间线」展示所选日期的 24 小时设备活动。可以按设备和小时看明细，切换是否显示空闲，并导出当前日期、设备和时段范围内的 CSV。点击首页设备卡片会带着设备筛选进入时间线。时间轴底部显示当前筛选，可同时清除设备和时段。键盘可用左右方向键移动到其他小时，再按 Enter 选择。
-- 主界面统一采用「纸页」配色。背景暖灰白，卡片米白，使用时段用鼠尾草绿，单次记录用暖棕。颜色变量集中在 `journal.css` 的 `.journal-frame`。
-- 独立的「时间账本」页面已从主界面撤下。旧链接 `?view=ledger` 进入现有时间线。目标设置仍可在「计划与规则」中管理，本地记录可在偏好设置导出。
+## 页面和代码
 
-## 改动入口
+[App.tsx](../web/src/App.tsx) 管理侧栏、当前日期和窗口外壳。[JournalView.tsx](../web/src/journal/JournalView.tsx) 负责选择数据来源、保留设备筛选并切换下列页面。默认进入「我的设备」，`?view=monitor` 和旧链接 `?view=ledger` 都进入「时间线」。
 
-| 要改的内容 | 文件 |
+| 页面 | 主要行为 | 实现 |
+| --- | --- | --- |
+| 我的设备 | 点击设备卡片在首页筛选，再次点击取消。「查看设备时间线」带着当前设备和日期打开时间线。 | [JournalOverview.tsx](../web/src/journal/JournalOverview.tsx) · [overview.css](../web/src/journal/overview.css) |
+| 时间线 | 点击设备或小时查看明细。可切换空闲记录、展开应用用时排行和导出 CSV。 | [JournalView.tsx](../web/src/journal/JournalView.tsx) · [journal.css](../web/src/journal/journal.css) |
+| 身体状态 | 汇总当日活动、睡眠和最近测量。分时步数图显示有记录的时段数，缺少采样时显示空状态。 | [JournalHealth.tsx](../web/src/journal/JournalHealth.tsx) |
+| 数据保存 | 展示记录范围和监测服务。Windows 端还可配置同步、隐私排除、开机自启和版本更新。 | [JournalDataPanel.tsx](../web/src/journal/JournalDataPanel.tsx) |
+
+页面共用的纸页配色定义在 `journal.css` 的 `.journal-frame`。截图见 [我的设备](images/overview.png) 和 [时间线](images/timeline.png)。
+
+## 如何核对统计
+
+- 首页两栏使用同一个 `previewLimit`。左栏按时间倒序展示非空闲记录，含单次事件。右栏先汇总所选设备的全天活动，再截取前 8 个应用。
+- 时间线的「应用使用时长」列出当前范围内的全部应用。选中一个小时后，跨小时的活动按与该小时的重叠比例计入。下方明细的分页独立于排行。
+- [model.ts](../web/src/journal/model.ts) 中的 `appBreakdown` 按应用显示名合并时长，排除空闲和非正时长。横条长度以首项用时为基准。不同设备同时使用时，时长会累计。
+- 「导出设备记录」使用当前设备和时段的全部匹配记录，包含空闲项。CSV 保留原记录起止时间，跨时段的行与用时排行采用不同口径。
+
+## 数据从哪里来
+
+| 场景 | 记录来源 |
 | --- | --- |
-| 首页摘要、设备卡片、身体状态、最近活动和应用用时 | [JournalOverview.tsx](../web/src/journal/JournalOverview.tsx) |
-| 首页网格、卡片、应用用时图和窄屏排版 | [overview.css](../web/src/journal/overview.css) |
-| 日期与设备筛选、24 小时时间线、明细、位置与身体详情、CSV | [JournalView.tsx](../web/src/journal/JournalView.tsx) |
-| 纸页配色、侧栏、日期控件和时间线样式 | [journal.css](../web/src/journal/journal.css) |
-| 侧栏入口、首页选择、旧链接兼容和桌面窗口外壳 | [App.tsx](../web/src/App.tsx) |
-| 分时计算、按应用聚合、本机数据转换和浏览器示例 | [model.ts](../web/src/journal/model.ts) |
+| 浏览器，未配置服务 | `demoJournal` 提供示例。浏览器预览不会采集 Windows 的活动。 |
+| Windows，未配置服务 | [bridge.ts](../web/src/api/bridge.ts) 读取本机快照，`localJournal` 将活动块转换为日视图。 |
+| 配置公开读取地址 | [monitor.ts](../web/src/api/monitor.ts) 读取 `/api/public/overview` 和 `/api/public/day`。公开视图隐藏位置与窗口标题，仍可包含应用名和健康摘要。 |
+| Windows 已启用同步，并保存了服务地址和密钥 | 桌面命令 `fetch_cloud_monitor_bundle` 使用本机凭证读取私密数据。位置列表优先显示地点名，其次显示地区名。仅有坐标时显示「未识别地点」，可展开查看详情。 |
 
-共享控件和设置页样式在 [styles.css](../web/src/styles.css)，本地记录导出入口在 [PrivacyView.tsx](../web/src/v4/PrivacyView.tsx)。仓库里仍可查阅旧页面 [TodayLedgerView.tsx](../web/src/v4/TodayLedgerView.tsx) 和 [MonitorHubView.tsx](../web/src/v4/MonitorHubView.tsx)。当前主界面挂载的是 `JournalView`。
+浏览器依次尝试 `?api=`、已保存的服务地址、`VITE_CLOUD_API_URL`。Windows 已配置私密同步时优先使用其服务地址。接口字段见 [监测类型](../web/src/types/monitor.ts)，服务端行为见 [路由](../cloud/src/index.ts) 和 [查询](../cloud/src/query.ts)。
 
-## 数据怎么接
+## 界面改动后怎么检查
 
-- 有监测服务地址时，`JournalView` 通过 [monitor.ts](../web/src/api/monitor.ts) 读取 `/api/public/overview` 与 `/api/public/day`。从「数据保存」打开私密视图后，切换到对应的 `/api/private/*` 路径。字段契约见 [types/monitor.ts](../web/src/types/monitor.ts)，服务端路由见 [cloud/src/index.ts](../cloud/src/index.ts)。
-- 服务地址可在「数据保存 → 监测服务」填写，也可通过 `?api=` 或 `VITE_CLOUD_API_URL` 提供。Tauri 中还能使用偏好设置里的云同步地址。首次请求以服务端返回的日期和时区为准。
-- 浏览器在未配置服务时使用 `demoJournal`，页面显示「示例数据」。Tauri 在未配置服务时通过 [bridge.ts](../web/src/api/bridge.ts) 读取本机 `AppSnapshot`，由 `localJournal` 转成相同的页面数据结构。
-
-## 预览与交接检查
-
-在仓库根目录运行：
-
-```powershell
-pnpm.cmd --dir web install
-pnpm.cmd --dir web dev
-```
-
-打开 [首页](http://localhost:1420/) 或 [时间线](http://localhost:1420/?view=monitor)。前端校验使用 `pnpm.cmd --dir web build` 和 `pnpm.cmd --dir web test`。
-
-浏览器已验证日期、设备与时段筛选、CSV 导出、旧链接和窄屏布局。公开与私密视图用本地模拟接口验证过，实际云服务和 Tauri 原生窗口仍待联调。交接的是当前工作区，提交或迁移时记得纳入 Git 尚未跟踪的 `web/src/journal/`、`web/src/api/monitor.ts`、`web/src/types/monitor.ts` 和本交接文档。
+1. 按 [开发与维护](README.md) 启动本地预览。切换日期和设备，核对首页两栏与完整排行。选一个无记录的日期检查空状态。
+2. 进入时间线，点选小时，再次点击取消。用左右方向键移动焦点，按 Enter 选择。检查切换日期后小时筛选已清除。
+3. 展开「应用使用时长」，在宽屏和窄屏分别检查应用名、时长和横条。导出 CSV，核对设备和时段范围。
+4. 涉及同步时，用测试数据分别检查公开响应和已授权的私密响应。涉及托盘、本机设置或更新时，在 Windows 客户端验证。

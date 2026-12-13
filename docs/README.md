@@ -1,0 +1,71 @@
+# Koma 开发与维护
+
+[主页与安装说明](../README.md) · [主界面交接](Koma-主界面设计交接.md) · [桌面 IPC 契约](DriftGuard-前端设计与IPC契约.md) · [版本记录](https://github.com/icmmme/Koma/releases)
+
+## 从哪里开始
+
+| 要改什么 | 先看这里 |
+| --- | --- |
+| 导航、日期与设备筛选 | [App.tsx](../web/src/App.tsx) 和 [JournalView.tsx](../web/src/journal/JournalView.tsx) |
+| 应用排行、分时记录和身体状态 | [界面与数据来源](Koma-主界面设计交接.md) 和 [统计函数](../web/src/journal/model.ts) |
+| 桌面命令、托盘和更新 | [Rust 命令注册](../src-tauri/src/lib.rs)、[前端调用](../web/src/api/tauri.ts) 和 [Tauri 配置](../src-tauri/tauri.conf.json) |
+| Windows 采集和本机存储 | [窗口采集](../crates/dg-win/)、[运行时](../crates/dg-runtime/)、[业务逻辑](../crates/dg-core/)、[SQLite](../crates/dg-storage/) 和 [本机迁移](../migrations/) |
+| 跨设备服务 | [Worker 路由](../cloud/src/index.ts)、[读取与脱敏](../cloud/src/query.ts)、[写入](../cloud/src/ingest.ts) 和 [D1 迁移](../cloud/migrations/) |
+| 手机与手环 | [Android 伴侣](../android/)、[华为健康桥接](../scripts/huawei_health_bridge.py) 和 [健康数据处理](../cloud/src/health.ts) |
+| 命令行与浏览器上下文 | [dg-cli](../crates/dg-cli/) 和 [浏览器扩展安装](../browser-ext/README.md) |
+
+## 在 Windows 上验证
+
+从仓库根目录执行。前端使用 Node.js 和 pnpm，版本可参照 [发布流程](../.github/workflows/release.yml)。桌面端还需要 Rust stable、MSVC C++ 构建工具和 WebView2。
+
+### 前端和桌面端
+
+```powershell
+pnpm.cmd --dir web install --frozen-lockfile
+pnpm.cmd --dir web run build
+pnpm.cmd --dir web test
+cargo build -p driftguard-desktop --features custom-protocol
+.\target\debug\driftguard-desktop.exe
+```
+
+单独调试界面可运行 `pnpm.cmd --dir web run dev`。在没有保存过服务地址、未设置 `VITE_CLOUD_API_URL` 的浏览器中打开 [首页](http://localhost:1420/) 或 [时间线](http://localhost:1420/?view=monitor)。页面右上角应显示「示例数据」。检查桌面托盘、本机数据和更新入口时，使用 Windows 客户端。
+
+### 按改动范围检查
+
+```powershell
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+涉及 Worker 时，在本地执行以下检查。
+
+```powershell
+pnpm.cmd --dir cloud install --frozen-lockfile
+pnpm.cmd --dir cloud run typecheck
+pnpm.cmd --dir cloud test
+```
+
+## 文档怎么跟着版本走
+
+| 变更 | 同一次提交里核对 |
+| --- | --- |
+| 页面、入口或操作改名 | 更新 [README](../README.md) 的用户步骤和 [主界面交接](Koma-主界面设计交接.md)。用示例数据替换受影响的截图，检查设备名、位置和窗口标题。 |
+| 账号、数据上传或可见范围改变 | 对照公开与私密接口的返回字段，更新 README 的「多设备与隐私」。 |
+| 新增或移除桌面命令 | 对照 `tauri::generate_handler!` 和前端调用，更新 [IPC 表](DriftGuard-前端设计与IPC契约.md) 的命令、参数和返回值。 |
+| 安装或更新路径变化 | 同时检查 README、[发布模板](../.github/workflows/release.yml) 和安装版中的实际按钮。 |
+
+### 发布 Windows 版本
+
+1. 对齐 [工作区版本](../Cargo.toml)、[锁文件](../Cargo.lock) 和 [Tauri 版本](../src-tauri/tauri.conf.json)。在准备发布的提交上完成构建和测试。
+2. 推送对应的 `v主版本.次版本.修订号` 标签会触发「Release Koma」。只更新文档时无需创建版本标签。
+3. 在 [Releases](https://github.com/icmmme/Koma/releases) 补充本版具体变化。核对 Windows 安装包、同名 `.sig` 和 `latest.json`，确认上一版客户端能检查到新版本。README 使用稳定的最新版本链接。
+
+## 设计沿革
+
+以下资料记录早期时间账本、浮窗和底层架构的设计背景。当前操作入口见 [主界面交接](Koma-主界面设计交接.md)。
+
+- [早期产品设计](DriftGuard-产品设计.md) · [早期架构与工程规范](DriftGuard-架构与工程规范.md)
+- [ADR 0001 · 工作区基础设施](adr/0001-stage0-workspace-foundation.md)
+- [ADR 0002 · DPAPI 与 SQLCipher](adr/0002-dpapi-and-sqlcipher-deferral.md)
+- [ADR 0003 · 更名与 V4 账本](adr/0003-koma-v4-ui-and-rebrand.md)
