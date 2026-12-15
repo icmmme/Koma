@@ -194,12 +194,22 @@ def sync_once(
     force_full: bool = False,
 ) -> dict:
     now_ms = int(time.time() * 1000)
-    raw = http_post_json(
-        cfg["local_api_url"],
-        cfg["api_key"],
-        {"phone": cfg["phone"], "days": days, "types": [7, 9, 11, 16]},
-        timeout=90,
-    )
+    raw = None
+    for attempt in range(2):
+        try:
+            raw = http_post_json(
+                cfg["local_api_url"],
+                cfg["api_key"],
+                {"phone": cfg["phone"], "days": days, "types": [7, 9, 11, 16]},
+                timeout=180,
+            )
+            break
+        except (TimeoutError, OSError, urllib.error.URLError):
+            if attempt == 0:
+                time.sleep(15)
+                continue
+            raise
+    assert raw is not None
     datasets = raw.get("datasets") or {}
     activity = raw.get("activity") or {}
 
@@ -429,11 +439,23 @@ def sync_once(
     }
 
 
+def resolve_sync_days(configured_days: int, first_sync: bool) -> int:
+    if configured_days > 0:
+        return configured_days
+    now_hour = dt.datetime.now(tz=TZ_SHANGHAI).hour
+    return 2 if (first_sync or now_hour < 2) else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Sync once and exit")
     parser.add_argument("--full", action="store_true", help="Force full upload ignoring local watermark")
-    parser.add_argument("--days", type=int, default=2, help="Number of recent days to pull")
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=0,
+        help="Days to pull (0 = auto: 2 on startup/00:00-02:00 CST, 1 otherwise)",
+    )
     parser.add_argument("--interval", type=int, default=1800, help="Polling interval in seconds")
     args = parser.parse_args()
 
@@ -442,23 +464,27 @@ def main():
     state = load_bridge_state(repo_root)
 
     if args.once:
-        out = sync_once(cfg, days=args.days, state=state, force_full=args.full)
+        eff_days = resolve_sync_days(args.days, first_sync=True)
+        out = sync_once(cfg, days=eff_days, state=state, force_full=args.full)
         save_bridge_state(repo_root, state)
         print(json.dumps(out, ensure_ascii=False), flush=True)
         return
 
     print(f"Huawei Health -> Koma bridge started (interval={args.interval}s)", flush=True)
+    first_sync = True
     while True:
+        eff_days = resolve_sync_days(args.days, first_sync=first_sync)
         try:
-            out = sync_once(cfg, days=args.days, state=state, force_full=args.full)
+            out = sync_once(cfg, days=eff_days, state=state, force_full=args.full)
             save_bridge_state(repo_root, state)
+            first_sync = False
             print(
                 f"[{dt.datetime.now().strftime('%H:%M:%S')}] synced: {out.get('status_text')} "
-                f"(posted={len(out.get('posted_days', []))}, skipped={out.get('skipped_days', 0)})",
+                f"(days={eff_days}, posted={len(out.get('posted_days', []))}, skipped={out.get('skipped_days', 0)})",
                 flush=True,
             )
         except (urllib.error.URLError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
-            print(f"[{dt.datetime.now().strftime('%H:%M:%S')}] sync error: {exc}", file=sys.stderr, flush=True)
+            print(f"[{dt.datetime.now().strftime('%H:%M:%S')}] sync error (days={eff_days}): {exc}", file=sys.stderr, flush=True)
         time.sleep(max(60, args.interval))
 
 
