@@ -1,0 +1,12 @@
+[Unit]
+Description=Koma SQLite online backup
+After=koma-collector.service
+
+[Service]
+Type=oneshot
+UMask=0077
+User=koma
+Group=koma
+Environment=KOMA_DB_PATH=/var/lib/koma/collector.db
+Environment=KOMA_BACKUP_DIR=/var/lib/koma/backups
+ExecStart=/usr/bin/python3 /opt/koma/server/koma-backup.py

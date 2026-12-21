@@ -507,12 +507,15 @@ export async function queryOverview(
   const { devices, activities } = await loadDevicesAndDayItems(db, dateIso, mode, tz, nowMs);
   const health = await loadHealthSummary(db, dateIso, devices, tz, nowMs);
 
+  // Separate MIN and MAX lookups let SQLite seek to the edges of the date indexes.
   const spanRow = await db
     .prepare(
-      `SELECT MIN(d) AS first_date, MAX(d) AS last_date FROM (
-         SELECT date_iso AS d FROM activity_segments
+      `SELECT MIN(first_date) AS first_date, MAX(last_date) AS last_date FROM (
+         SELECT (SELECT MIN(date_iso) FROM activity_segments) AS first_date,
+                (SELECT MAX(date_iso) FROM activity_segments) AS last_date
          UNION ALL
-         SELECT date_iso AS d FROM health_daily
+         SELECT (SELECT MIN(date_iso) FROM health_daily),
+                (SELECT MAX(date_iso) FROM health_daily)
        )`
     )
     .first<{ first_date: string | null; last_date: string | null }>();

@@ -1,5 +1,25 @@
 export const DEFAULT_TIMEZONE = "Asia/Shanghai";
 
+function zonedFormatter(locale: string, options: Intl.DateTimeFormatOptions) {
+  const formatters = new Map<string, Intl.DateTimeFormat>();
+  return (tz: string) => {
+    const timeZone = tz || DEFAULT_TIMEZONE;
+    let formatter = formatters.get(timeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone });
+      formatters.set(timeZone, formatter);
+    }
+    return formatter;
+  };
+}
+
+const dateFormatter = zonedFormatter("en-CA", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const hourFormatter = zonedFormatter("en-US", { hour: "2-digit", hour12: false });
+
 export function parseDateDay(value: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
   if (!match) return null;
@@ -23,20 +43,11 @@ export function isValidDateIso(value: string): boolean {
 }
 
 export function formatLocalDate(date: Date, tz: string = DEFAULT_TIMEZONE): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz || DEFAULT_TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  return dateFormatter(tz).format(date);
 }
 
 export function formatLocalHour(date: Date, tz: string = DEFAULT_TIMEZONE): number {
-  const hourStr = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz || DEFAULT_TIMEZONE,
-    hour: "2-digit",
-    hour12: false,
-  }).format(date);
+  const hourStr = hourFormatter(tz).format(date);
   const parsed = Number.parseInt(hourStr, 10);
   if (!Number.isFinite(parsed)) return 0;
   return parsed === 24 ? 0 : Math.max(0, Math.min(23, parsed));

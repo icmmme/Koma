@@ -470,6 +470,9 @@ export async function ingestHealthPayload(
       ? body.heart_rate
       : [type === "heart_rate" ? data : (body.heart_rate ?? {})];
 
+    // The Huawei bridge sends complete changed windows. Do not add them to
+    // the old average again on retries or when late readings arrive.
+    const snapshot = body.hr_bucket_snapshot === true;
     const pendingBuckets = new Map<string, HeartRateBucketRecord>();
     const existingCache = new Map<string, HeartRateBucketRecord | null>();
 
@@ -491,7 +494,7 @@ export async function ingestHealthPayload(
       const mapKey = `${sampleDateIso}:${bucketMs}`;
 
       let currentBucket = pendingBuckets.get(mapKey);
-      if (!currentBucket) {
+      if (!currentBucket && !snapshot) {
         if (!existingCache.has(mapKey)) {
           const row = await db
             .prepare(
@@ -526,7 +529,13 @@ export async function ingestHealthPayload(
                  max_bpm = excluded.max_bpm,
                  sample_count = excluded.sample_count
                WHERE excluded.latest_ts_utc_ms > health_hr_buckets.latest_ts_utc_ms
-                  OR excluded.sample_count > health_hr_buckets.sample_count`
+                  OR (excluded.latest_ts_utc_ms = health_hr_buckets.latest_ts_utc_ms AND (
+                      excluded.sample_count > health_hr_buckets.sample_count
+                      OR (?9 = 1 AND excluded.sample_count = health_hr_buckets.sample_count AND (
+                          excluded.latest_bpm != health_hr_buckets.latest_bpm
+                          OR excluded.avg_bpm != health_hr_buckets.avg_bpm
+                          OR excluded.min_bpm != health_hr_buckets.min_bpm
+                          OR excluded.max_bpm != health_hr_buckets.max_bpm))))`
             )
             .bind(
               b.date_iso,
@@ -536,11 +545,14 @@ export async function ingestHealthPayload(
               b.avg_bpm,
               b.min_bpm,
               b.max_bpm,
-              b.sample_count
+              b.sample_count,
+              snapshot ? 1 : 0
             )
         );
       }
-      await db.batch(hrStatements);
+      for (let i = 0; i < hrStatements.length; i += 40) {
+        await db.batch(hrStatements.slice(i, i + 40));
+      }
     }
   }
 

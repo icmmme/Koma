@@ -35,6 +35,13 @@ function cleanString(value: unknown, maxLen = 256): string {
   return value.trim().slice(0, maxLen);
 }
 
+const legacyCoordinateLabel = /^[+-]?\d{1,3}(?:[.,]\d+)?\s*[,，]\s*[+-]?\d{1,3}(?:[.,]\d+)?$/;
+
+function cleanLocationLabel(value: unknown, maxLen: number): string {
+  const label = cleanString(value, maxLen);
+  return legacyCoordinateLabel.test(label) ? "" : label;
+}
+
 function cleanInt(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
   const num = Number(value);
@@ -90,7 +97,17 @@ export async function ingestHeartbeat(
            current_title = excluded.current_title,
            is_idle = excluded.is_idle,
            status = excluded.status,
-           updated_utc_ms = excluded.updated_utc_ms`
+           updated_utc_ms = excluded.updated_utc_ms
+         WHERE excluded.last_seen_utc_ms >= devices.last_seen_utc_ms
+           AND (excluded.last_seen_utc_ms - devices.last_seen_utc_ms >= 120000
+             OR excluded.name IS NOT devices.name
+             OR excluded.platform IS NOT devices.platform
+             OR COALESCE(excluded.battery_pct, devices.battery_pct) IS NOT devices.battery_pct
+             OR excluded.is_charging IS NOT devices.is_charging
+             OR excluded.current_app IS NOT devices.current_app
+             OR excluded.current_title IS NOT devices.current_title
+             OR excluded.is_idle IS NOT devices.is_idle
+             OR excluded.status IS NOT devices.status)`
       )
       .bind(
         deviceId,
@@ -144,7 +161,8 @@ export async function ingestHeartbeat(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                label = excluded.label,
-               detail = excluded.detail`
+               detail = excluded.detail
+             WHERE excluded.label IS NOT point_events.label OR excluded.detail IS NOT point_events.detail`
           )
           .bind(id, deviceId, dateIso, utcMs, kind, label, detail, nowMs)
       );
@@ -261,8 +279,8 @@ export async function ingestActivity(
       const lat = cleanFloat(loc.lat);
       const lng = cleanFloat(loc.lng);
       const accuracyM = cleanFloat(loc.accuracy_m);
-      const placeName = cleanString(loc.place_name, 128);
-      const redactedArea = cleanString(loc.redacted_area, 64);
+      const placeName = cleanLocationLabel(loc.place_name, 128);
+      const redactedArea = cleanLocationLabel(loc.redacted_area, 64);
 
       statements.push(
         db
@@ -271,11 +289,20 @@ export async function ingestActivity(
               (id, device_id, date_iso, utc_ms, lat, lng, accuracy_m, place_name, redacted_area, created_utc_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
-               place_name = excluded.place_name,
-               redacted_area = excluded.redacted_area,
+               place_name = CASE
+                 WHEN excluded.place_name = '' AND excluded.lat IS location_logs.lat AND excluded.lng IS location_logs.lng
+                 THEN location_logs.place_name ELSE excluded.place_name END,
+               redacted_area = CASE
+                 WHEN excluded.redacted_area = '' AND excluded.lat IS location_logs.lat AND excluded.lng IS location_logs.lng
+                 THEN location_logs.redacted_area ELSE excluded.redacted_area END,
                lat = excluded.lat,
                lng = excluded.lng,
-               accuracy_m = excluded.accuracy_m`
+               accuracy_m = excluded.accuracy_m
+             WHERE excluded.lat IS NOT location_logs.lat
+                OR excluded.lng IS NOT location_logs.lng
+                OR excluded.accuracy_m IS NOT location_logs.accuracy_m
+                OR (excluded.place_name <> '' AND excluded.place_name <> location_logs.place_name)
+                OR (excluded.redacted_area <> '' AND excluded.redacted_area <> location_logs.redacted_area)`
           )
           .bind(id, deviceId, dateIso, utcMs, lat, lng, accuracyM, placeName, redactedArea, nowMs)
       );

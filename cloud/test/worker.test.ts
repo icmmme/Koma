@@ -7,6 +7,27 @@ import {
   normalizeSleepSession,
 } from "../src/health";
 import { inferAwakeStatus, redactActivityRow } from "../src/query";
+import { formatLocalDate, formatLocalHour } from "../src/tz";
+
+describe("Worker time zones", () => {
+  it("keeps local dates and hours separate across alternating time zones", () => {
+    const midnight = new Date("2026-12-07T16:00:00Z");
+    expect(formatLocalDate(midnight)).toBe("2026-12-08");
+    expect(formatLocalDate(midnight, "America/Los_Angeles")).toBe("2026-12-07");
+    expect(formatLocalDate(midnight, "")).toBe("2026-12-08");
+    expect(formatLocalHour(midnight)).toBe(0);
+    expect(formatLocalHour(midnight, "America/Los_Angeles")).toBe(8);
+    expect(formatLocalHour(midnight, "")).toBe(0);
+  });
+
+  it("uses the offset at the timestamp when a cached zone crosses daylight saving time", () => {
+    const tz = "America/Los_Angeles";
+    expect(formatLocalHour(new Date("2026-03-08T09:59:00Z"), tz)).toBe(1);
+    expect(formatLocalHour(new Date("2026-03-08T10:00:00Z"), tz)).toBe(3);
+    expect(formatLocalHour(new Date("2026-11-01T08:30:00Z"), tz)).toBe(1);
+    expect(formatLocalHour(new Date("2026-11-01T09:30:00Z"), tz)).toBe(1);
+  });
+});
 
 describe("auth timing-safe token helpers", () => {
   it("verifies bearer tokens securely and rejects mismatched or short secrets", async () => {

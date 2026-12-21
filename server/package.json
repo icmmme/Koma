@@ -1,0 +1,17 @@
+{
+  "name": "server",
+  "version": "1.0.0",
+  "description": "当前入口为 `https://koma.3652424.xyz:8443`。DNS 仅解析域名。海外 VPS 的 Nginx 监听 8443，直接转发给同机的 127.0.0.1:4823。80 端口提供 HTTP-01 验证，443 保留给原有服务。客户端地址无需额外路径。",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  }
+}
