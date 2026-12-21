@@ -1,31 +1,39 @@
 // Always recheck focus after an asynchronous tab event. Background windows
 // can have an active or audible tab even when a different app is in front.
 let revision = 0;
+let lastHandled = 0;
 
-async function reportActiveTab() {
+async function reportActiveTab(eventType = "foreground_check", tabId, windowId) {
   const id = ++revision;
   try {
     const { port, token, sync, ego } = await chrome.storage.local.get({ port: 18765, token: "", sync: false, ego: false });
     if (!token) return "已关闭上报";
     const win = await chrome.windows.getLastFocused({ populate: true });
     const tab = win.tabs?.find((item) => item.active);
-    if (!win.focused || !tab || id !== revision) return "等待浏览器窗口获得焦点";
+    if (!win.focused || !tab || id <= lastHandled) return "等待浏览器窗口获得焦点";
+    if ((tabId != null && tab.id !== tabId) || (windowId != null && win.id !== windowId)) return;
+    lastHandled = id;
     const browser = ego ? "ego.exe" : navigator.userAgent.includes("Edg/") ? "msedge.exe" : "chrome.exe";
     const payload = {
       browser,
       incognito: Boolean(tab.incognito),
       tab_id: tab.id,
       window_id: tab.windowId,
-      event_type: "foreground_check",
+      event_type: eventType,
       reported_at_utc_ms: Date.now(),
     };
     if (!tab.incognito) {
-      if (!/^https?:\/\//i.test(tab.url || "")) return "请打开普通网页测试连接";
-      // Do not send path, query, credentials or fragment to the local ledger.
-      payload.url = new URL(tab.url).origin;
-      payload.title = (tab.title || "").slice(0, 512);
-      payload.sync_site = sync;
-      payload.media_playing = Boolean(tab.audible);
+      if (!/^https?:\/\//i.test(tab.url || "")) {
+        payload.event_type = "non_web_tab";
+        payload.sync_site = false;
+        payload.url = null;
+      } else {
+        // Do not send path, query, credentials or fragment to the local ledger.
+        payload.url = new URL(tab.url).origin;
+        payload.title = (tab.title || "").slice(0, 512);
+        payload.sync_site = sync;
+        payload.media_playing = Boolean(tab.audible);
+      }
     }
     const response = await fetch(`http://127.0.0.1:${port}/v1/browser/event`, {
       method: "POST",
@@ -57,10 +65,21 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   reportActiveTab().then(respond);
   return true;
 });
-chrome.tabs.onActivated.addListener(() => void reportActiveTab());
-chrome.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (tab.active && (change.url || change.title || change.audible !== undefined)) {
-    void reportActiveTab();
-  }
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  void reportActiveTab("tab_activated", tabId, windowId);
 });
-chrome.windows.onFocusChanged.addListener(() => void reportActiveTab());
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if (!tab.active) return;
+  if (change.url !== undefined) void reportActiveTab("navigation", id);
+  else if (change.audible === true) void reportActiveTab("media_started", id);
+  else if (change.audible === false) void reportActiveTab("media_stopped", id);
+  else if (change.title !== undefined) void reportActiveTab("title_changed", id);
+});
+chrome.windows.onFocusChanged.addListener(windowId => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) {
+    // Cancel pending focus checks without generating a desktop foreground event.
+    lastHandled = revision;
+    return;
+  }
+  void reportActiveTab("window_focused", undefined, windowId);
+});
