@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Periodic bridge pushing Huawei Health local API metrics into Koma Worker."""
+"""Periodic bridge pushing Huawei Health local API metrics into Koma Collector."""
 from __future__ import annotations
 
 import argparse
@@ -30,15 +30,18 @@ def load_config(repo_root: Path) -> dict:
 
     secrets_path = repo_root / "cloud" / ".secrets.local.txt"
     ingest_token = ""
+    local_ingest_token = ""
     if secrets_path.exists():
         for line in secrets_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line.startswith("INGEST_TOKEN="):
                 ingest_token = line.split("=", 1)[1].strip()
-                break
-    if not ingest_token:
-        raise RuntimeError(f"INGEST_TOKEN not found in {secrets_path}")
-    cfg["ingest_token"] = ingest_token
+            elif line.startswith("LOCAL_INGEST_TOKEN="):
+                local_ingest_token = line.split("=", 1)[1].strip()
+    if not ingest_token and not local_ingest_token:
+        raise RuntimeError(f"LOCAL_INGEST_TOKEN not found in {secrets_path}")
+    cfg["ingest_token"] = ingest_token or local_ingest_token
+    cfg["local_ingest_token"] = local_ingest_token or ingest_token
     return cfg
 
 
@@ -171,6 +174,7 @@ def load_bridge_state(repo_root: Path) -> dict:
             return {
                 "last_hr_ts_ms": int(data.get("last_hr_ts_ms") or 0),
                 "day_hashes": dict(data.get("day_hashes") or {}),
+                "hr_hashes": dict(data.get("hr_hashes") or {}),
             }
     except (OSError, ValueError, TypeError):
         pass
@@ -184,7 +188,11 @@ def save_bridge_state(repo_root: Path, state: dict) -> None:
         for old_key in sorted(day_hashes.keys())[:-14]:
             day_hashes.pop(old_key, None)
     payload = {"last_hr_ts_ms": int(state.get("last_hr_ts_ms") or 0), "day_hashes": day_hashes}
-    state_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload["hr_hashes"] = {day: hashes for day, hashes in state.get("hr_hashes", {}).items()
+                            if day in day_hashes}
+    temp = state_path.with_suffix(".tmp")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(state_path)
 
 
 def sync_once(
@@ -195,7 +203,7 @@ def sync_once(
 ) -> dict:
     now_ms = int(time.time() * 1000)
     raw = None
-    for attempt in range(2):
+    for attempt in range(4):
         try:
             raw = http_post_json(
                 cfg["local_api_url"],
@@ -205,11 +213,13 @@ def sync_once(
             )
             break
         except (TimeoutError, OSError, urllib.error.URLError):
-            if attempt == 0:
-                time.sleep(15)
+            if attempt < 3:
+                time.sleep((15, 45, 120)[attempt])
                 continue
             raise
     assert raw is not None
+    if not isinstance(raw, dict) or not (raw.get("datasets") or raw.get("activity")):
+        raise ValueError("Huawei Health returned no datasets or activity")
     datasets = raw.get("datasets") or {}
     activity = raw.get("activity") or {}
 
@@ -245,7 +255,7 @@ def sync_once(
             val = safe_float(sp.get("value"))
             if val is not None and 25 <= val < 255:
                 break
-        if val is None:
+        if val is None or not 25 <= val < 255:
             continue
         bpm = round(val)
         d_iso = ms_to_date_iso(int(st))
@@ -361,12 +371,12 @@ def sync_once(
             per_day[d_iso]["active_kcal"] = round(kcal, 1)
 
     koma_base = cfg["koma_api_url"].rstrip("/")
-    ingest_token = cfg["ingest_token"]
+    ingest_token = str(cfg.get("local_ingest_token") or cfg["ingest_token"])
     today_iso = dt.datetime.now(tz=TZ_SHANGHAI).strftime("%Y-%m-%d")
     posted_days = []
     last_hr_ts_ms = int((state or {}).get("last_hr_ts_ms") or 0)
     day_hashes: dict[str, str] = dict((state or {}).get("day_hashes") or {})
-    hr_cutoff = max(0, last_hr_ts_ms - 5 * 60_000) if (last_hr_ts_ms > 0 and not force_full) else 0
+    hr_hashes = dict((state or {}).get("hr_hashes") or {})
     max_sent_hr_ts = last_hr_ts_ms
     skipped_days = 0
 
@@ -381,13 +391,23 @@ def sync_once(
         payload: dict = {"date": d_iso}
         if steps_list:
             payload["steps"] = steps_list
-        if bucket["heart_rate"]:
-            hr_items = sorted(bucket["heart_rate"], key=lambda x: x["timestamp"])
-            if hr_cutoff > 0:
-                hr_items = [item for item in hr_items if item["timestamp"] > hr_cutoff]
-            if hr_items:
-                payload["heart_rate"] = hr_items
-                max_sent_hr_ts = max(max_sent_hr_ts, hr_items[-1]["timestamp"])
+        # Rebuild changed five-minute windows, including late arrivals from earlier today.
+        windows = defaultdict(dict)
+        for item in bucket["heart_rate"]:
+            ts = item["timestamp"]
+            windows[str(ts // 300_000)][ts] = item
+        known = dict(hr_hashes.get(d_iso, {}))
+        changed = []
+        for key, samples in windows.items():
+            ordered = [samples[t] for t in sorted(samples)]
+            digest = hashlib.sha256(json.dumps(ordered, sort_keys=True).encode()).hexdigest()
+            if force_full or known.get(key) != digest:
+                changed.extend(ordered)
+                known[key] = digest
+        if changed:
+            payload["heart_rate"] = changed
+            payload["hr_bucket_snapshot"] = True
+            max_sent_hr_ts = max(max_sent_hr_ts, max(x["timestamp"] for x in changed))
         if bucket["spo2"]:
             bucket["spo2"].sort(key=lambda x: x["timestamp"])
             payload["spo2"] = bucket["spo2"]
@@ -403,22 +423,27 @@ def sync_once(
             payload["band_updated_utc_ms"] = bucket["band_updated_utc_ms"]
 
         payload_hash = hashlib.sha256(
-            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            # Hash the source snapshot, independent of the sliding upload window.
+            json.dumps({**payload, "heart_rate": known, "hr_bucket_snapshot": True},
+                       sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
         if not force_full and day_hashes.get(d_iso) == payload_hash:
             skipped_days += 1
             continue
 
-        res = http_post_json(f"{koma_base}/api/health", ingest_token, payload, timeout=60)
-        if res.get("ok"):
-            day_hashes[d_iso] = payload_hash
+        result = http_post_json(f"{koma_base}/api/health", ingest_token, payload, timeout=60)
+        if not result.get("ok"):
+            raise RuntimeError(f"Collector did not acknowledge {d_iso}")
+        hr_hashes[d_iso] = known
+        day_hashes[d_iso] = payload_hash
         posted_days.append(
-            {"date": d_iso, "ok": res.get("ok", False), "hr_count": len(payload.get("heart_rate", []))}
+            {"date": d_iso, "ok": True, "hr_count": len(payload.get("heart_rate", []))}
         )
 
     if state is not None:
         state["last_hr_ts_ms"] = max_sent_hr_ts
         state["day_hashes"] = day_hashes
+        state["hr_hashes"] = hr_hashes
 
     today_steps = per_day[today_iso]["steps_total"] if today_iso in per_day else 0
     is_sleeping_now = latest_sleep_end > 0 and (now_ms - latest_sleep_end) < 15 * 60_000
@@ -456,7 +481,7 @@ def main():
         default=0,
         help="Days to pull (0 = auto: 2 on startup/00:00-02:00 CST, 1 otherwise)",
     )
-    parser.add_argument("--interval", type=int, default=1800, help="Polling interval in seconds")
+    parser.add_argument("--interval", type=int, default=300, help="Polling interval in seconds")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -471,21 +496,25 @@ def main():
         return
 
     print(f"Huawei Health -> Koma bridge started (interval={args.interval}s)", flush=True)
+    failures = 0
     first_sync = True
     while True:
         eff_days = resolve_sync_days(args.days, first_sync=first_sync)
         try:
             out = sync_once(cfg, days=eff_days, state=state, force_full=args.full)
             save_bridge_state(repo_root, state)
+            failures = 0
             first_sync = False
             print(
                 f"[{dt.datetime.now().strftime('%H:%M:%S')}] synced: {out.get('status_text')} "
                 f"(days={eff_days}, posted={len(out.get('posted_days', []))}, skipped={out.get('skipped_days', 0)})",
                 flush=True,
             )
-        except (urllib.error.URLError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as exc:
+            failures += 1
             print(f"[{dt.datetime.now().strftime('%H:%M:%S')}] sync error (days={eff_days}): {exc}", file=sys.stderr, flush=True)
-        time.sleep(max(60, args.interval))
+        interval = max(60, args.interval)
+        time.sleep(min(interval, 60 * 2 ** min(failures - 1, 6)) if failures else interval)
 
 
 if __name__ == "__main__":
