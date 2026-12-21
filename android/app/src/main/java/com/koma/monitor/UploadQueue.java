@@ -1,10 +1,6 @@
 package com.koma.monitor;
 
-import android.content.ContentValues;
 import android.content.Context;
-import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 import android.location.Location;
 
 import org.json.JSONArray;
@@ -12,77 +8,77 @@ import org.json.JSONObject;
 
 import java.util.List;
 
-/** Durable request queue used when the phone loses connectivity or the service is killed. */
-final class UploadQueue extends SQLiteOpenHelper {
-    private static final String DB = "koma_upload_queue.db";
-    private static final int VERSION = 1;
-    private static final int MAX_ROWS = 200;
+final class UploadQueue {
+    static final String HEARTBEAT = "/api/heartbeat", ACTIVITY = "/api/activity";
+    private final KomaStore store;
 
-    UploadQueue(Context context) { super(context.getApplicationContext(), DB, null, VERSION); }
-
-    @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE pending (id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, body TEXT NOT NULL, created_ms INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)");
-        db.execSQL("CREATE INDEX pending_created ON pending(created_ms)");
+    UploadQueue(Context context) {
+        store = KomaStore.get(context);
     }
 
-    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) { }
-
-    synchronized void enqueue(String endpoint, String body) {
-        SQLiteDatabase db = getWritableDatabase();
-        ContentValues values = new ContentValues();
-        values.put("endpoint", endpoint);
-        values.put("body", body);
-        values.put("created_ms", System.currentTimeMillis());
-        db.insert("pending", null, values);
-        db.execSQL("DELETE FROM pending WHERE id NOT IN (SELECT id FROM pending ORDER BY id DESC LIMIT ?)", new Object[]{MAX_ROWS});
+    int size() {
+        return store.size();
     }
 
-    synchronized int size() {
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT count(*) FROM pending", null)) {
-            return c.moveToFirst() ? c.getInt(0) : 0;
-        }
-    }
-
-    synchronized int drain(String baseUrl, String token) {
+    // Snapshot rows before HTTP. An overlapping collection can replace a row with a
+    // fresh id, so a late acknowledgement never deletes a newer version.
+    static synchronized int drain(Context context) throws Exception {
+        Prefs prefs = new Prefs(context);
+        KomaStore store = KomaStore.get(context);
+        Prefs.Target config = new Prefs.Target(prefs);
+        String url = config.url, device = config.device, token = config.token, target = config.key;
+        if (token.isEmpty() || !target.equals(prefs.currentUploadTarget())) return 0;
         int sent = 0;
-        try (Cursor c = getReadableDatabase().query("pending", new String[]{"id","endpoint","body"}, null, null, null, null, "id ASC", "50")) {
-            while (c.moveToNext()) {
-                long id = c.getLong(0);
-                try {
-                    CloudClient.postRaw(baseUrl + c.getString(1), token, c.getString(2));
-                    getWritableDatabase().delete("pending", "id=?", new String[]{Long.toString(id)});
-                    sent++;
-                } catch (Exception failure) {
-                    break;
+        Exception failure = null;
+        for (KomaStore.Request request : store.batch(target)) {
+            if (!prefs.isServiceEnabled() || !target.equals(prefs.currentUploadTarget())
+                    || Thread.currentThread().isInterrupted()) break;
+            try {
+                JSONObject body = new JSONObject(request.body);
+                body.put("device_id", device);
+                body.put("device_name", config.name);
+                if (HEARTBEAT.equals(request.endpoint)) body.put("name", config.name);
+                CloudClient.postQueued(url + request.endpoint, token, body);
+                if (!store.ack(request, target)) continue;
+                if (HEARTBEAT.equals(request.endpoint)) prefs.markHeartbeatSent(url, device);
+                JSONArray segments = body.optJSONArray("segments");
+                if (segments != null && segments.length() > 0) {
+                    prefs.markActivitySent(url, device, segments.length(), System.currentTimeMillis());
                 }
+                sent++;
+            } catch (Exception e) {
+                store.failed(request, e);
+                failure = e;
+                // Isolate endpoint errors, but bound retries during a network outage.
+                if (e instanceof java.io.IOException && !(e instanceof CloudClient.UploadException)) break;
             }
         }
+        if (failure != null) throw failure;
         return sent;
     }
-
     static String heartbeat(String deviceId, String deviceName, UsageCollector.BatterySnapshot battery,
-                             String currentApp, boolean idle, String unlockLabel) throws Exception {
+                             String currentApp, boolean idle, List<Long> unlocks) throws Exception {
         JSONObject body = new JSONObject();
-        body.put("device_id", deviceId); body.put("name", deviceName); body.put("platform", "android");
+        body.put("device_id", deviceId); body.put("name", deviceName); body.put("device_name", deviceName); body.put("platform", "android");
         body.put("utc_ms", System.currentTimeMillis());
         if (battery.percent != null) body.put("battery_pct", battery.percent.intValue());
         body.put("is_charging", battery.charging); body.put("current_app", currentApp);
         body.put("is_idle", idle); body.put("status", idle ? "idle" : "online");
-        if (unlockLabel != null && !unlockLabel.isEmpty()) {
+        if (!unlocks.isEmpty()) {
             JSONArray events = new JSONArray();
-            JSONObject event = new JSONObject(); event.put("utc_ms", System.currentTimeMillis());
-            event.put("kind", "unlock"); event.put("label", unlockLabel); events.put(event);
+            for (long time : unlocks) events.put(new JSONObject().put("utc_ms", time)
+                    .put("kind", "unlock").put("label", "手机解锁"));
             body.put("point_events", events);
         }
         return body.toString();
     }
 
-    static String activity(String deviceId, String deviceName, List<UsageCollector.AppSegment> segments,
+    static String activity(String deviceId, String deviceName, List<ActivityRebuilder.AppSegment> segments,
                            Location location, String area) throws Exception {
         JSONObject body = new JSONObject();
         body.put("device_id", deviceId); body.put("device_name", deviceName); body.put("platform", "android");
         JSONArray rows = new JSONArray();
-        for (UsageCollector.AppSegment segment : segments) {
+        for (ActivityRebuilder.AppSegment segment : segments) {
             JSONObject item = new JSONObject(); item.put("start_utc_ms", segment.startUtcMs);
             item.put("end_utc_ms", segment.endUtcMs); item.put("app_name", segment.appName);
             item.put("is_idle", false); item.put("is_blacklisted", false); rows.put(item);

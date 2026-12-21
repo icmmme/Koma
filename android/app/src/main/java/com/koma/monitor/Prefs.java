@@ -86,7 +86,9 @@ public final class Prefs {
             ed.putString("ingest_token", token.trim());
         }
         ed.putBoolean("location_enabled", locationEnabled);
-        ed.apply();
+        synchronized (Prefs.class) {
+            ed.apply();
+        }
     }
 
     public void setServiceEnabled(boolean enabled) {
@@ -112,7 +114,21 @@ public final class Prefs {
                 .apply();
     }
 
-    private String currentUploadTarget() {
+    static final class Target {
+        final String url, device, name, token, key;
+
+        Target(Prefs prefs) {
+            synchronized (Prefs.class) {
+                url = prefs.getCloudUrl();
+                device = prefs.getDeviceId();
+                name = prefs.getDeviceName();
+                token = prefs.getToken();
+                key = url + "\n" + device;
+            }
+        }
+    }
+
+    String currentUploadTarget() {
         return getCloudUrl() + "\n" + getDeviceId();
     }
 }

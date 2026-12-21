@@ -38,12 +38,15 @@ public final class MainActivity extends AppCompatActivity {
     private CheckBox cbLocation;
     private BroadcastReceiver statusReceiver;
     private boolean startFailed;
+    private final java.util.concurrent.ExecutorService statusReader =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         prefs = new Prefs(this);
+        RecoveryJob.schedule(this);
 
         tvStatus = findViewById(R.id.tvStatus);
         tvLastHeartbeat = findViewById(R.id.tvLastHeartbeat);
@@ -189,6 +192,11 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Override protected void onDestroy() {
+        statusReader.shutdownNow();
+        super.onDestroy();
+    }
+
     private void refreshUi() {
         boolean enabled = prefs.isServiceEnabled();
         boolean running = KomaMonitorService.isRunning;
@@ -204,7 +212,18 @@ public final class MainActivity extends AppCompatActivity {
                 serviceStatus = "已启用，服务暂未运行";
             }
         }
-        tvStatus.setText("采集服务：" + serviceStatus);
+        String status = "采集服务：" + serviceStatus;
+        tvStatus.setText(status);
+        statusReader.execute(() -> {
+            try {
+                int count = new UploadQueue(this).size();
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) tvStatus.setText(status + " · 本地待同步 " + count + " 批");
+                });
+            } catch (android.database.SQLException failure) {
+                android.util.Log.e("Koma", "Cannot read queue size", failure);
+            }
+        });
         btnToggleService.setText(enabled ? "停止后台监控" : "启动后台监控");
         tvLastHeartbeat.setText("最近心跳：" + uploadTime(prefs.getLastHeartbeatAt()));
         long activityAt = prefs.getLastActivityUploadAt();

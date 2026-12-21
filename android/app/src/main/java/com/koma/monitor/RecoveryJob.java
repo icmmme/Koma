@@ -1,42 +1,75 @@
 package com.koma.monitor;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
-import java.util.concurrent.TimeUnit;
+import android.content.Intent;
+import android.os.SystemClock;
 
 public final class RecoveryJob extends JobService {
-    private static final int ID = 18765;
+    static final String CHECK = "com.koma.monitor.CHECK_RECOVERY";
+    private static final int ID = 18765, ONCE = ID + 1;
+    private static final long INTERVAL = AlarmManager.INTERVAL_FIFTEEN_MINUTES;
     private volatile Thread worker;
 
+    private static PendingIntent alarm(Context context) {
+        return PendingIntent.getBroadcast(context, ID, new Intent(context, BootReceiver.class).setAction(CHECK),
+                PendingIntent.FLAG_IMMUTABLE);
+    }
+
     static void schedule(Context context) {
+        if (!new Prefs(context).isServiceEnabled()) return;
         JobScheduler jobs = context.getSystemService(JobScheduler.class);
-        if (jobs.getPendingJob(ID) == null) {
+        JobInfo job = jobs.getPendingJob(ID);
+        // Replace the v1 network-constrained job, including after an in-place update.
+        if (job == null || job.getNetworkType() != JobInfo.NETWORK_TYPE_NONE) {
             jobs.schedule(new JobInfo.Builder(ID, new ComponentName(context, RecoveryJob.class))
-                    .setPersisted(true)
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setPeriodic(TimeUnit.MINUTES.toMillis(15)).build());
+                    .setPersisted(true).setPeriodic(INTERVAL).build());
+        }
+        context.getSystemService(AlarmManager.class).setInexactRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + INTERVAL, INTERVAL, alarm(context));
+    }
+
+    private static boolean stale(Context context) {
+        Prefs prefs = new Prefs(context);
+        long age = System.currentTimeMillis() - prefs.getLastHeartbeatAt();
+        return prefs.isServiceEnabled() && (age < 0 || age >= INTERVAL);
+    }
+
+    static void check(Context context) {
+        if (!stale(context)) return;
+        schedule(context);
+        // Use a one-shot job instead of starting a foreground service from an alarm.
+        JobScheduler jobs = context.getSystemService(JobScheduler.class);
+        if (jobs.getPendingJob(ONCE) == null) {
+            jobs.schedule(new JobInfo.Builder(ONCE, new ComponentName(context, RecoveryJob.class))
+                    .setOverrideDeadline(0).build());
         }
     }
 
     static void cancel(Context context) {
-        context.getSystemService(JobScheduler.class).cancel(ID);
+        JobScheduler jobs = context.getSystemService(JobScheduler.class);
+        jobs.cancel(ID);
+        jobs.cancel(ONCE);
+        context.getSystemService(AlarmManager.class).cancel(alarm(context));
     }
 
     @Override public boolean onStartJob(JobParameters params) {
-        Prefs prefs = new Prefs(this);
-        if (!prefs.isServiceEnabled() || prefs.getToken().isEmpty()) return false;
-        long age = System.currentTimeMillis() - prefs.getLastHeartbeatAt();
-        if (KomaMonitorService.isRunning && age >= 0 && age < 300_000L) return false;
-        // Sync directly even when background foreground-service starts are restricted.
+        if (!stale(this) || worker != null) return false;
         worker = new Thread(() -> {
             try (LocationAreaResolver resolver = new LocationAreaResolver(this)) {
-                KomaMonitorService.upload(this, resolver, true, null, false);
+                KomaMonitorService.collect(this, resolver, true, null);
+                KomaMonitorService.syncNetwork(this);
             } finally {
-                if (worker == Thread.currentThread()) jobFinished(params, false);
+                if (worker == Thread.currentThread()) {
+                    worker = null;
+                    jobFinished(params, false);
+                }
             }
         }, "koma-recovery");
         worker.start();

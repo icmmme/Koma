@@ -15,17 +15,13 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.Process;
-import android.provider.Settings;
 
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 public final class UsageCollector {
-    private static final long MIN_SEGMENT_MS = 5_000L;
-    private static final long MERGE_GAP_MS = 10_000L;
 
     public static final class BatterySnapshot {
         public final Integer percent;
@@ -34,30 +30,6 @@ public final class UsageCollector {
         public BatterySnapshot(Integer percent, boolean charging) {
             this.percent = percent;
             this.charging = charging;
-        }
-    }
-
-    public static final class AppSegment {
-        public final long startUtcMs;
-        public long endUtcMs;
-        public final String appName;
-
-        public AppSegment(long startUtcMs, long endUtcMs, String appName) {
-            this.startUtcMs = startUtcMs;
-            this.endUtcMs = endUtcMs;
-            this.appName = appName;
-        }
-    }
-
-    public static final class UsageSnapshot {
-        public final String currentApp;
-        public final boolean idle;
-        public final List<AppSegment> todaySegments;
-
-        public UsageSnapshot(String currentApp, boolean idle, List<AppSegment> todaySegments) {
-            this.currentApp = currentApp;
-            this.idle = idle;
-            this.todaySegments = todaySegments;
         }
     }
 
@@ -109,101 +81,35 @@ public final class UsageCollector {
         return interactive && !locked;
     }
 
-    public static UsageSnapshot collectTodayUsage(Context context) {
-        long nowMs = System.currentTimeMillis();
-        boolean activeScreen = isScreenInteractiveUnlocked(context);
-        if (!hasUsageStatsPermission(context)) {
-            return new UsageSnapshot(activeScreen ? "手机使用中" : "锁屏待机", !activeScreen, new ArrayList<>());
-        }
-
-        UsageStatsManager usm = (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
-        if (usm == null) {
-            return new UsageSnapshot(activeScreen ? "手机使用中" : "锁屏待机", !activeScreen, new ArrayList<>());
-        }
-
-        Calendar cal = Calendar.getInstance();
-        cal.set(Calendar.HOUR_OF_DAY, 0);
-        cal.set(Calendar.MINUTE, 0);
-        cal.set(Calendar.SECOND, 0);
-        cal.set(Calendar.MILLISECOND, 0);
-        long midnightMs = cal.getTimeInMillis();
-
-        UsageEvents events = usm.queryEvents(midnightMs, nowMs);
-        if (events == null) {
-            return new UsageSnapshot(activeScreen ? "手机使用中" : "锁屏待机", !activeScreen, new ArrayList<>());
-        }
+    /** Null means the scan was unavailable and the checkpoint must stay put. */
+    public static List<ActivityRebuilder.RawEvent> collectRange(Context context, long fromMs, long toMs) {
+        if (!hasUsageStatsPermission(context)) return null;
+        UsageStatsManager manager = context.getSystemService(UsageStatsManager.class);
+        if (manager == null) return null;
+        UsageEvents events = manager.queryEvents(fromMs, toMs + 1);
+        if (events == null) return null;
         PackageManager pm = context.getPackageManager();
-        Map<String, String> labelCache = new HashMap<>();
-
-        List<AppSegment> raw = new ArrayList<>();
-        String openPkg = null;
-        long openStart = 0L;
-        String lastForegroundApp = null;
-
-        UsageEvents.Event ev = new UsageEvents.Event();
-        while (events.hasNextEvent()) {
-            events.getNextEvent(ev);
-            int type = ev.getEventType();
-            String pkg = ev.getPackageName();
-            long ts = ev.getTimeStamp();
-
-            if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
-                if (openPkg != null && ts > openStart) {
-                    String label = resolveAppLabel(pm, labelCache, openPkg);
-                    if (label != null) {
-                        raw.add(new AppSegment(openStart, ts, label));
-                    }
-                }
-                openPkg = pkg;
-                openStart = ts;
-                String lbl = resolveAppLabel(pm, labelCache, pkg);
-                if (lbl != null) {
-                    lastForegroundApp = lbl;
-                }
-            } else if (type == UsageEvents.Event.ACTIVITY_PAUSED
-                    || type == UsageEvents.Event.SCREEN_NON_INTERACTIVE
-                    || type == UsageEvents.Event.KEYGUARD_SHOWN) {
-                if (openPkg != null && (type != UsageEvents.Event.ACTIVITY_PAUSED || openPkg.equals(pkg))) {
-                    if (ts > openStart) {
-                        String label = resolveAppLabel(pm, labelCache, openPkg);
-                        if (label != null) {
-                            raw.add(new AppSegment(openStart, ts, label));
-                        }
-                    }
-                    openPkg = null;
-                    openStart = 0L;
-                }
+        Map<String, String> labels = new HashMap<>();
+        List<ActivityRebuilder.RawEvent> raw = new ArrayList<>();
+        UsageEvents.Event event = new UsageEvents.Event();
+        while (events.hasNextEvent() && events.getNextEvent(event)) {
+            int type = event.getEventType();
+            switch (type) {
+                case UsageEvents.Event.ACTIVITY_RESUMED:
+                case UsageEvents.Event.ACTIVITY_PAUSED:
+                case UsageEvents.Event.SCREEN_INTERACTIVE:
+                case UsageEvents.Event.SCREEN_NON_INTERACTIVE:
+                case UsageEvents.Event.KEYGUARD_SHOWN:
+                case UsageEvents.Event.KEYGUARD_HIDDEN:
+                case UsageEvents.Event.DEVICE_SHUTDOWN:
+                case UsageEvents.Event.DEVICE_STARTUP:
+                    String pkg = event.getPackageName();
+                    raw.add(new ActivityRebuilder.RawEvent(event.getTimeStamp(), type, pkg,
+                            resolveAppLabel(pm, labels, pkg)));
             }
         }
-
-        if (activeScreen && openPkg != null && nowMs > openStart) {
-            String label = resolveAppLabel(pm, labelCache, openPkg);
-            if (label != null) {
-                raw.add(new AppSegment(openStart, nowMs, label));
-                lastForegroundApp = label;
-            }
-        }
-
-        List<AppSegment> merged = new ArrayList<>();
-        for (AppSegment seg : raw) {
-            long dur = seg.endUtcMs - seg.startUtcMs;
-            if (dur < MIN_SEGMENT_MS) continue;
-            if (!merged.isEmpty()) {
-                AppSegment prev = merged.get(merged.size() - 1);
-                if (prev.appName.equals(seg.appName) && seg.startUtcMs - prev.endUtcMs <= MERGE_GAP_MS) {
-                    prev.endUtcMs = Math.max(prev.endUtcMs, seg.endUtcMs);
-                    continue;
-                }
-            }
-            merged.add(seg);
-        }
-
-        String currentApp = activeScreen
-                ? (lastForegroundApp != null ? lastForegroundApp : "手机使用中")
-                : "锁屏待机";
-        return new UsageSnapshot(currentApp, !activeScreen, merged);
+        return raw;
     }
-
     private static String resolveAppLabel(PackageManager pm, Map<String, String> cache, String pkg) {
         if (pkg == null || pkg.isEmpty()) return null;
         if ("com.android.systemui".equals(pkg) || "android".equals(pkg)) return null;

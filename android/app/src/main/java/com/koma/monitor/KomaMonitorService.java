@@ -38,7 +38,8 @@ public final class KomaMonitorService extends Service {
     private BroadcastReceiver unlockReceiver;
     private long nextActivitySyncAt;
     private LocationAreaResolver locationAreaResolver;
-    private UploadQueue uploadQueue;
+    private final ScheduledExecutorService uploader = Executors.newSingleThreadScheduledExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean uploading = new java.util.concurrent.atomic.AtomicBoolean();
 
     @Override
     public void onCreate() {
@@ -53,12 +54,13 @@ public final class KomaMonitorService extends Service {
 
         scheduler = Executors.newSingleThreadScheduledExecutor();
         locationAreaResolver = new LocationAreaResolver(this);
-        uploadQueue = new UploadQueue(this);
+        RecoveryJob.schedule(this);
         unlockReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (Intent.ACTION_USER_PRESENT.equals(intent.getAction()) && scheduler != null) {
-                    scheduler.execute(() -> syncOnce(true, "手机解锁"));
+                    long when = System.currentTimeMillis();
+                    scheduler.execute(() -> syncOnce(true, when));
                 }
             }
         };
@@ -83,87 +85,70 @@ public final class KomaMonitorService extends Service {
             );
         }
         if (syncNow) {
-            scheduler.execute(() -> upload(this, locationAreaResolver, true, null, true));
+            scheduler.execute(() -> syncOnce(true, null));
         }
         return START_STICKY;
     }
 
-    private void syncOnce(boolean includeActivity, String unlockLabel) {
-        if (includeActivity) {
-            nextActivitySyncAt = SystemClock.elapsedRealtime() + ACTIVITY_INTERVAL_MS;
+    private void syncOnce(boolean includeLocation, Long unlock) {
+        if (includeLocation) nextActivitySyncAt = SystemClock.elapsedRealtime() + ACTIVITY_INTERVAL_MS;
+        collect(this, locationAreaResolver, includeLocation, unlock);
+        if (uploading.compareAndSet(false, true) && !uploader.isShutdown()) {
+            uploader.execute(() -> {
+                try {
+                    syncNetwork(this);
+                } finally {
+                    uploading.set(false);
+                }
+            });
         }
-        upload(this, locationAreaResolver, includeActivity, unlockLabel, false);
     }
 
-    static synchronized void upload(Context context, LocationAreaResolver locationAreaResolver,
-                                    boolean includeActivity, String unlockLabel, boolean full) {
-        if (Thread.currentThread().isInterrupted()) return;
+    // Serialize service and job scans only. Never wait for HTTP while holding this lock.
+    static synchronized void collect(Context context, LocationAreaResolver resolver,
+                                     boolean includeLocation, Long unlock) {
         Prefs prefs = new Prefs(context);
-        if (!prefs.isServiceEnabled()) return;
-        String url = prefs.getCloudUrl();
-        String token = prefs.getToken();
-        if (url.isEmpty() || token.isEmpty()) {
-            recordAttempt(context, prefs, "请先填写写入 Token");
-            return;
-        }
-        String deviceId = prefs.getDeviceId();
-        String deviceName = prefs.getDeviceName();
-        String operation = "心跳";
+        if (!prefs.isServiceEnabled() || Thread.currentThread().isInterrupted()) return;
         try {
-            long collectedAt = System.currentTimeMillis();
-            UploadQueue queue = new UploadQueue(context);
-            queue.drain(url, token);
-            UsageCollector.BatterySnapshot battery = UsageCollector.readBattery(context);
-            UsageCollector.UsageSnapshot usage = UsageCollector.collectTodayUsage(context);
+            long now = System.currentTimeMillis();
+            KomaStore store = KomaStore.get(context);
+            long from = store.scanFrom(now);
+            java.util.List<ActivityRebuilder.RawEvent> events;
             try {
-                CloudClient.postHeartbeat(url, token, deviceId, deviceName, battery, usage.currentApp, usage.idle, unlockLabel);
-            } catch (Exception failure) {
-                queue.enqueue("/api/heartbeat", UploadQueue.heartbeat(deviceId, deviceName, battery, usage.currentApp, usage.idle, unlockLabel));
-                throw failure;
+                events = UsageCollector.collectRange(context, from, now);
+            } catch (RuntimeException unavailable) {
+                events = null;
             }
-            prefs.markHeartbeatSent(url, deviceId);
-
-            String summary = "心跳已上报";
-            if (includeActivity) {
-                operation = "应用记录";
-                Location loc = prefs.isLocationEnabled() ? UsageCollector.readLastKnownLocation(context) : null;
-                long previous = prefs.getLastActivityUploadAt();
-                // Replay recently closed and merged segments. Manual sync repairs the whole day.
-                if (!full && previous > 0 && previous <= collectedAt) {
-                    usage.todaySegments.removeIf(segment -> segment.endUtcMs < previous - 300_000L);
-                }
-                int segCount = usage.todaySegments.size();
-                if (segCount > 0 || loc != null) {
-                    try {
-                        segCount = CloudClient.postActivity(
-                            url,
-                            token,
-                            deviceId,
-                            deviceName,
-                            usage.todaySegments,
-                            loc,
-                            loc == null ? "" : locationAreaResolver.resolve(loc)
-                        );
-                    } catch (Exception failure) {
-                        queue.enqueue("/api/activity", UploadQueue.activity(deviceId, deviceName, usage.todaySegments, loc, loc == null ? "" : locationAreaResolver.resolve(loc)));
-                        throw failure;
-                    }
-                }
-                if (segCount > 0) {
-                    prefs.markActivitySent(url, deviceId, segCount, collectedAt);
-                    summary = "已上报 " + segCount + " 条应用时段";
-                } else if (!UsageCollector.hasUsageStatsPermission(context)) {
-                    summary = "应用记录未授权" + (loc != null ? " · 位置已上报" : " · 心跳已上报");
-                } else {
-                    summary = loc != null ? "位置已上报 · 本轮暂无应用时段" : "心跳已上报 · 本轮暂无应用时段";
+            // Android 8 has no KEYGUARD_HIDDEN. On newer versions USER_PRESENT
+            // wakes the scanner, and the overlapping query supplies the exact time.
+            Long fallback = events == null || Build.VERSION.SDK_INT < 28 ? unlock : null;
+            store.persist(prefs, events, from, now, UsageCollector.isScreenInteractiveUnlocked(context),
+                    UsageCollector.readBattery(context), fallback);
+            recordAttempt(context, prefs, events == null ? "应用记录不可用，保留扫描进度" : "已保存到本地");
+            if (includeLocation && prefs.isLocationEnabled()) {
+                try {
+                    Location loc = UsageCollector.readLastKnownLocation(context);
+                    if (loc != null) store.location(prefs, loc, resolver.resolve(loc));
+                } catch (Exception failure) {
+                    recordAttempt(context, prefs, "位置记录失败，其他记录已保存");
                 }
             }
-            recordAttempt(context, prefs, summary);
-        } catch (Exception e) {
-            recordAttempt(context, prefs, operation + "上报失败 · " + describeFailure(e));
+        } catch (Exception failure) {
+            android.util.Log.e("Koma", "Local collection failed", failure);
+            recordAttempt(context, prefs, "本地采集失败，保留上次进度");
         }
     }
 
+    static void syncNetwork(Context context) {
+        Prefs prefs = new Prefs(context);
+        if (!prefs.isServiceEnabled() || Thread.currentThread().isInterrupted()) return;
+        try {
+            int sent = UploadQueue.drain(context);
+            if (sent > 0) recordAttempt(context, prefs, "已同步 " + sent + " 批记录");
+        } catch (Exception failure) {
+            recordAttempt(context, prefs, "待重试 · " + describeFailure(failure));
+        }
+    }
     private static String describeFailure(Exception e) {
         if (e instanceof CloudClient.UploadException) {
             CloudClient.UploadException failure = (CloudClient.UploadException) e;
@@ -221,6 +206,7 @@ public final class KomaMonitorService extends Service {
     @Override
     public void onDestroy() {
         isRunning = false;
+        uploader.shutdownNow();
         if (unlockReceiver != null) {
             unregisterReceiver(unlockReceiver);
         }

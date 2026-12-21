@@ -7,6 +7,10 @@ import android.content.Intent;
 public final class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (RecoveryJob.CHECK.equals(intent.getAction())) {
+            RecoveryJob.check(context);
+            return;
+        }
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
                 && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
         Prefs prefs = new Prefs(context);
