@@ -18,3 +18,4 @@ __pycache__/
 Thumbs.db
 cloud/.huawei-health.local.json
 cloud/.huawei-health-state.local.json
+/web/dist-web/

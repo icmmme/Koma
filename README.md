@@ -3,7 +3,8 @@
   <h1>Koma</h1>
   <p>把电脑、手机和手环的记录放在同一天里看。</p>
   <p>
-    <a href="https://github.com/icmmme/Koma/releases/latest">下载 Windows 版</a> ·
+    <a href="https://koma.3652424.xyz:8443/">打开 Web 版</a> ·
+    <a href="https://github.com/icmmme/Koma/releases/latest">下载 Windows 采集端</a> ·
     <a href="#开始使用">开始使用</a> ·
     <a href="docs/README.md">开发与维护</a>
   </p>
@@ -14,6 +15,14 @@ Koma 在 Windows 后台记录应用使用情况。打开时间线，点选一个
 ![Koma 的我的设备页，展示设备状态、身体指标、最近活动与应用用时排行。图中为示例数据。](docs/images/overview.png)
 
 ## 开始使用
+
+### Web 版
+
+在电脑或手机打开 [Koma Web](https://koma.3652424.xyz:8443/)，输入该服务的只读密钥。只在自己的服务地址输入密钥。登录后可以查看设备、时间线、每日复盘、身体状态和同步状态。点击复盘里的分时柱可以查看对应小时的活动。网站记录需要浏览器扩展开启站点同步。
+
+网页只读取记录。Windows、Android 和健康桥接继续负责采集，关闭网页不影响采集。会话最长 12 小时，服务重启或退出后需重新登录。
+
+### Windows 采集端
 
 1. 在 [最新版本](https://github.com/icmmme/Koma/releases/latest) 的 **Assets** 中下载以 `_x64-setup.exe` 结尾的安装包，适用于 Windows 10 / 11 x64。
 2. 启动 Koma，在「我的设备」查看本机活动。本机记录可直接使用，无需配置同步服务。
@@ -45,9 +54,9 @@ Koma 在 Windows 后台记录应用使用情况。打开时间线，点选一个
 ## 多设备与隐私
 
 - **Windows 本机**　记录默认保存在 `%LOCALAPPDATA%\DriftGuard\driftguard.db`。目录沿用项目早期名称。临时需要隐藏内容时，可在托盘菜单选择「仅计时 15 分钟」。
-- **跨设备同步**　需要自建 [Cloudflare Worker 和 D1](cloud/)。在「数据保存 → 云端同步 → 配置」中填写服务地址、设备名称和上报密钥，启用并保存。使用 [Android 伴侣](android/) 时，连接同一服务并为手机分配独立的设备 ID。定位可选。
-- **手环记录**　[华为健康桥接脚本](scripts/huawei_health_bridge.py) 从已配置的健康数据源读取记录并上传到 Worker。数据可见时间取决于上游同步进度。
-- **公开视图**　知道服务地址的人可通过公开接口读取设备状态、应用活动和健康摘要。公开视图隐藏窗口标题和位置记录。分享服务地址前，请确认这些信息适合公开。
+- **跨设备同步**　连接自建 Koma Collector。在「数据保存 → 云端同步 → 配置」中填写服务地址、设备名称和上报密钥，启用并保存。默认服务地址为 `https://koma.3652424.xyz:8443`。使用 [Android 伴侣](android/) 时，连接同一服务并为手机分配独立的设备 ID。定位可选。
+- **手环记录**　[华为健康桥接脚本](scripts/huawei_health_bridge.py) 从已配置的健康数据源读取记录并上传到 Collector。数据可见时间取决于上游同步进度。
+- **公开视图**　公开接口默认要求鉴权。显式开启匿名访问后，知道地址的人可读取设备状态、应用活动和健康摘要。公开视图隐藏窗口标题和位置记录。分享服务地址前，请确认这些信息适合公开。
 
 ## 参与开发
 

@@ -579,6 +579,13 @@
 .journal-data form { display: flex; gap: 8px; align-items: end; margin-top: 4px; }
 .journal-data form label { min-width: 0; flex: 1; display: grid; gap: 6px; color: var(--faint); font-size: 12px; }
 .journal-data input { min-width: 0; width: 100%; }
+.journal-service-address {
+  display: block;
+  margin-top: 9px;
+  color: var(--muted);
+  font: 12px/1.5 var(--journal-mono);
+  overflow-wrap: anywhere;
+}
 
 .journal-settings-section { display: grid; gap: 10px; }
 .journal-settings-heading {
@@ -721,3 +728,19 @@
   .journal-app-icon { width: 23px; height: 24px; }
   .journal-entry-end { font-size: 11px; }
 }
+
+.journal-sites { margin-block: 16px; font-variant-numeric: tabular-nums; }
+.journal-sites strong, .journal-sites-list b { font-weight: 550; font-size: 13px; }
+.journal-sites-list { max-height: 250px; overflow: auto; margin-block: 12px; }
+.journal-sites-list > div {
+  display: grid; grid-template-columns: minmax(105px, 26%) 1fr minmax(92px,auto);
+  align-items: center; gap: 14px; padding: 7px 0; font-size: 13px;
+}
+.journal-sites-list b { text-align: right; }
+.journal-sites-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.journal-sites-list meter { width: 100%; height: 12px; }
+.journal-sites-list meter::-webkit-meter-bar { background: var(--surface-muted); border: 0; }
+.journal-sites-list meter::-webkit-meter-optimum-value { background: var(--sage); }
+.journal-sites summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.journal-sites time { color: var(--muted); }
+.journal-sites svg { vertical-align: middle; margin-right: 4px; }

@@ -133,7 +133,18 @@ export interface MonitorOverviewDto {
   app_breakdown: AppBreakdownItemDto[];
 }
 
+export interface BrowserVisitDto {
+  device_id: string;
+  browser: string;
+  domain: string;
+  title: string;
+  media_playing: boolean;
+  start_utc_ms: number;
+  end_utc_ms: number;
+}
+
 export interface MonitorDayDto {
+  browser_segments?: BrowserVisitDto[];
   mode: MonitorViewMode;
   date: string;
   tz: string;

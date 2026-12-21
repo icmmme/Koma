@@ -619,8 +619,8 @@ export function PrivacyView({
               </div>
               <div className="s-desc">
                 {settings.cloud_sync_enabled && settings.cloud_sync_url
-                  ? `设备「${settings.cloud_device_name || "Windows 电脑"}」异步同步至自建 Worker`
-                  : "可选将电量状态与脱敏时段同步至私有 Cloudflare Worker，本地 SQLite 仍为主数据源"}
+                  ? `设备「${settings.cloud_device_name || "Windows 电脑"}」异步同步至自建 Koma Collector`
+                  : "可选将电量状态与脱敏时段同步至私有 Koma Collector，本地 SQLite 仍为主数据源"}
               </div>
             </div>
             <div className="s-ctrl">
@@ -1057,7 +1057,7 @@ export function PrivacyView({
                   <span>云端 Worker 地址</span>
                   <input
                     type="text"
-                    placeholder="https://koma-monitor-api.xxx.workers.dev"
+                    placeholder="https://koma.3652424.xyz:8443"
                     value={cloudUrlInput}
                     onChange={(e) => setCloudUrlInput(e.target.value)}
                   />
@@ -1086,7 +1086,7 @@ export function PrivacyView({
                     placeholder={
                       settings.has_cloud_sync_token && !clearCloudToken
                         ? "留空则保持原 Token 不变"
-                        : "粘贴 Cloudflare Worker 配置的 INGEST_TOKEN"
+                        : "粘贴 Koma Collector 配置的设备写入 Token"
                     }
                     value={cloudTokenInput}
                     onChange={(e) => {

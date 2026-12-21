@@ -46,7 +46,8 @@ export function App() {
     const envApi = (
       import.meta as unknown as { env?: { VITE_CLOUD_API_URL?: string } }
     ).env?.VITE_CLOUD_API_URL?.trim();
-    const base = (paramApi || envApi || "https://koma-monitor-api.koma-mmk.workers.dev").replace(/\/+$/, "");
+    const base = (paramApi || envApi || "https://koma.3652424.xyz:8443").replace(/\/+$/, "");
+    if (!base) return () => { active = false; };
     fetch(`${base}/api/public/geo`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { label?: string } | null) => {

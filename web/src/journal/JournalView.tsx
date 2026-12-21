@@ -9,6 +9,7 @@ import { bridge } from "../api/bridge";
 import { fetchMonitorBundle, loadSavedCloudUrl, saveCloudUrl } from "../api/monitor";
 import { isTauriRuntime } from "../api/tauri";
 import { shiftIsoDate } from "../v4/format";
+import { BrowserVisits } from "./BrowserVisits";
 import { JournalDataPanel } from "./JournalDataPanel";
 import { JournalHealth } from "./JournalHealth";
 import { JournalOverview } from "./JournalOverview";
@@ -82,7 +83,7 @@ function LocationNotes({ day, hour, deviceId, clock, scale }: {
   );
 }
 
-function DateControls({ date, today, change, compact = false }: {
+export function DateControls({ date, today, change, compact = false }: {
   date: string; today: string; change: (date: string | null) => void; compact?: boolean;
 }) {
   return (
@@ -109,7 +110,7 @@ function DateControls({ date, today, change, compact = false }: {
   );
 }
 
-function DeviceTimeline({ day, hour, deviceId, onHour, onDevice, onReset, scale }: {
+export function DeviceTimeline({ day, hour, deviceId, onHour, onDevice, onReset, scale }: {
   day: MonitorDayDto; hour: number | null; deviceId: string;
   onHour: (hour: number | null) => void; onDevice: (device: string) => void; onReset: () => void;
   scale: (timestamp: number) => number;
@@ -222,7 +223,7 @@ function DeviceTimeline({ day, hour, deviceId, onHour, onDevice, onReset, scale 
   );
 }
 
-function Records({ day, hour, deviceId, chooseDevice, clock, scale, exportRecords }: {
+export function Records({ day, hour, deviceId, chooseDevice, clock, scale, exportRecords }: {
   day: MonitorDayDto; hour: number | null; deviceId: string; chooseDevice: (id: string) => void;
   clock: Clock; scale: (timestamp: number) => number; exportRecords: (entries: JournalEntry[]) => void;
 }) {
@@ -391,7 +392,7 @@ function csvCell(value: string) {
   return '"' + clean.replace(/"/g, '""') + '"';
 }
 
-function exportCsv(entries: JournalEntry[], date: string, clock: Clock) {
+export function exportCsv(entries: JournalEntry[], date: string, clock: Clock) {
   const header = ["日期", "开始", "结束", "设备", "记录", "详情"];
   const rows = entries.map((entry) => [
     date, clock.format(entry.start), entry.kind === "point" ? "" : clock.format(entry.end),
@@ -426,6 +427,7 @@ export function JournalView({
   onToast: (msg: string) => void;
 }) {
   const desktop = isTauriRuntime();
+  const [readKey, setReadKey] = useState("");
   const [configuredOrigin, setConfiguredOrigin] = useState(loadSavedCloudUrl);
   const desktopCloudUrl = desktop ? snapshot.settings.cloud_sync_url?.trim().replace(/\/+$/, "") ?? "" : "";
   const desktopHasPrivateCloud = Boolean(
@@ -468,12 +470,12 @@ export function JournalView({
     const timeout = window.setTimeout(() => {
       abort.abort();
       recordFailure("云端读取超时");
-    }, 10_000);
+    }, 20_000);
     const loadPromise = desktopHasPrivateCloud
       ? bridge.fetchCloudMonitorBundle(selectedDate)
       : fetchMonitorBundle({
           cloudUrl: origin, dateIso: selectedDate, deviceId: null,
-          mode: "public", privateToken: "", signal: abort.signal,
+          mode: readKey ? "private" : "public", privateToken: readKey, signal: abort.signal,
         });
     void loadPromise.then((bundle) => {
       if (abort.signal.aborted) return;
@@ -492,7 +494,7 @@ export function JournalView({
       abort.abort();
       window.clearTimeout(timeout);
     };
-  }, [origin, desktopHasPrivateCloud, selectedDate, attempt, pollTick]);
+  }, [origin, readKey, desktopHasPrivateCloud, selectedDate, attempt, pollTick]);
 
   const currentRequest = request?.date === selectedDate && request.origin === origin
     && request.desktopAuth === desktopHasPrivateCloud && (request.attempt === attempt || Boolean(request.bundle))
@@ -535,6 +537,11 @@ export function JournalView({
     const input = new FormData(event.currentTarget).get("origin");
     if (typeof input !== "string") return;
     const url = input.trim().replace(/\/+$/, "");
+    const token = String(new FormData(event.currentTarget).get("readKey") || "").trim();
+    setRequest(null);
+    setReadKey(url ? token : "");
+    setAttempt(n => n + 1);
+    event.currentTarget.reset();
     saveCloudUrl(url);
     setConfiguredOrigin(url);
   }
@@ -585,6 +592,7 @@ export function JournalView({
         <>
           <DeviceTimeline key={date} day={bundle.day} hour={hour} deviceId={validDevice} onHour={setHour}
             onDevice={setDeviceId} onReset={clearFilters} scale={scale} />
+          <BrowserVisits day={bundle.day} deviceId={validDevice} hour={hour} clock={clock} />
           <Records day={bundle.day} hour={hour} deviceId={validDevice}
             chooseDevice={setDeviceId} clock={clock} scale={scale} exportRecords={(entries) => exportCsv(entries, date, clock)} />
         </>
@@ -594,7 +602,9 @@ export function JournalView({
         <JournalDataPanel
           snapshot={snapshot}
           stats={stats}
+          source={bundle?.source}
           origin={origin}
+          usesSyncOrigin={desktopHasPrivateCloud}
           onSaveOrigin={configureService}
           onSavePrivacy={onSavePrivacy}
           onSaveApiKey={onSaveApiKey}

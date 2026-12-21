@@ -3,11 +3,14 @@ import { FolderOpen, RefreshCw, X } from "lucide-react";
 import { desktopApi, isTauriRuntime, type UpdateInfo } from "../api/tauri";
 import type { AppSnapshot, PrivacySettingsDto } from "../types/ledger";
 import type { MonitorOverviewDto } from "../types/monitor";
+import type { JournalBundle } from "./model";
 
 interface JournalDataPanelProps {
   snapshot: AppSnapshot;
   stats: MonitorOverviewDto["stats"] | undefined;
+  source: JournalBundle["source"] | undefined;
   origin: string;
+  usesSyncOrigin: boolean;
   onSaveOrigin: (event: FormEvent<HTMLFormElement>) => void;
   onSavePrivacy: (partial: Partial<PrivacySettingsDto>) => Promise<void>;
   onSaveApiKey: (kind: "text" | "vision" | "cloud_sync", apiKey: string) => Promise<void>;
@@ -27,7 +30,9 @@ function slashDate(iso: string): string {
 export function JournalDataPanel({
   snapshot,
   stats,
+  source,
   origin,
+  usesSyncOrigin,
   onSaveOrigin,
   onSavePrivacy,
   onSaveApiKey,
@@ -80,7 +85,7 @@ export function JournalDataPanel({
 
   const openCloudModal = () => {
     setCloudOn(Boolean(settings.cloud_sync_enabled));
-    setCloudUrl(settings.cloud_sync_url || origin || "");
+    setCloudUrl(settings.cloud_sync_url || origin || "https://koma.3652424.xyz:8443");
     setCloudDeviceName(settings.cloud_device_name || "我的电脑");
     setCloudIncludeTitles(settings.cloud_include_titles ?? true);
     setCloudTokenInput("");
@@ -204,25 +209,39 @@ export function JournalDataPanel({
     stats && stats.span_days > 0
       ? `现存记录 ${slashDate(stats.first_date)} 至 ${slashDate(stats.last_date)}`
       : "暂无可显示的记录范围";
+  const retentionText = source === "local"
+    ? (settings.retention_days > 0 ? `本机明细保留 ${settings.retention_days} 天` : "本机明细长期保留")
+    : null;
 
   return (
     <div className="journal-data-wrap">
       <div className="journal-data">
         <section>
           <h2>记录范围</h2>
-          <strong className="journal-data-value">长期保留</strong>
+          {retentionText && <strong className="journal-data-value">{retentionText}</strong>}
           <p>{rangeText}</p>
         </section>
 
         <section>
-          <h2>监测服务</h2>
-          <form key={origin} onSubmit={onSaveOrigin}>
-            <label>
-              服务地址
-              <input type="url" name="origin" defaultValue={origin} placeholder="https://…" />
-            </label>
-            <button type="submit">保存</button>
-          </form>
+          <h2>读取多端记录</h2>
+          {usesSyncOrigin ? (
+            <>
+              <p>沿用下方本机同步的服务地址</p>
+              <code className="journal-service-address">{origin}</code>
+            </>
+          ) : (
+            <form key={origin} onSubmit={onSaveOrigin}>
+              <label>
+                读取地址
+                <input type="url" name="origin" defaultValue={origin} placeholder="https://…" />
+              </label>
+              <label>
+                只读密钥
+                <input type="password" name="readKey" autoComplete="off" placeholder="仅本次使用，留空切回公开" />
+              </label>
+              <button type="submit">保存</button>
+            </form>
+          )}
         </section>
       </div>
 
@@ -237,15 +256,15 @@ export function JournalDataPanel({
               <div className="journal-setting-row">
                 <div className="journal-setting-info">
                   <div className="journal-setting-title">
-                    <span>云端同步</span>
+                    <span>上传本机活动</span>
                     <span className={`journal-pill ${cloudEnabled ? "is-ok" : ""}`}>
                       {cloudEnabled ? "已开启" : "未启用"}
                     </span>
                   </div>
                   <p>
                     {cloudEnabled
-                      ? `设备「${settings.cloud_device_name || "我的电脑"}」· 每 30 秒心跳 / 90 秒同步活动`
-                      : "开启后将本机在线状态、电量与脱敏活动同步至 Cloudflare Worker"}
+                      ? `设备「${settings.cloud_device_name || "我的电脑"}」· 每 60 秒心跳 / 180 秒同步活动`
+                      : "开启后将本机在线状态、电量与脱敏活动同步至 Koma Collector"}
                   </p>
                 </div>
                 <div className="journal-setting-ctrl">
@@ -261,7 +280,7 @@ export function JournalDataPanel({
                     </button>
                   )}
                   <button type="button" className="journal-btn" onClick={openCloudModal}>
-                    配置
+                    配置同步
                   </button>
                 </div>
               </div>
@@ -357,7 +376,7 @@ export function JournalDataPanel({
               </button>
             </div>
             <p className="koma-modal-desc" style={{ marginBottom: 14 }}>
-              后台每 30 秒发送设备心跳与电量，每 90 秒同步脱敏后的活动时段到自建 Cloudflare Worker。
+              后台每 60 秒发送设备心跳与电量，每 180 秒同步脱敏后的活动时段到自建 Koma Collector。
             </p>
             <form className="koma-modal-form" onSubmit={(e) => void handleSaveCloud(e)}>
               <div className="s-row" style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
@@ -378,10 +397,10 @@ export function JournalDataPanel({
               </div>
 
               <label className="koma-field">
-                <span>服务地址 (Worker URL)</span>
+                <span>服务地址 (Collector URL)</span>
                 <input
                   type="url"
-                  placeholder="https://koma-monitor-api.your-name.workers.dev"
+                  placeholder="https://koma.3652424.xyz:8443"
                   value={cloudUrl}
                   onChange={(e) => setCloudUrl(e.target.value)}
                 />

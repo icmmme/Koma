@@ -253,7 +253,7 @@ export function MonitorHubView({
               <span>
                 {bundle?.source === "live"
                   ? `实时云端 (${cloudUrl})`
-                  : "本地演示数据 · 连接 Cloudflare Worker 后自动切换为真实同步"}
+                  : "本地演示数据 · 连接 Koma Collector 后自动切换为真实同步"}
               </span>
             </div>
           </div>
@@ -880,10 +880,10 @@ export function MonitorHubView({
             </div>
             <form className="koma-modal-form" onSubmit={handleSaveConnectModal}>
               <label className="koma-field">
-                <span>Cloudflare Worker 服务地址</span>
+                <span>Koma Collector 服务地址</span>
                 <input
                   type="text"
-                  placeholder="http://127.0.0.1:8787 或 https://koma-monitor-api.xxx.workers.dev"
+                  placeholder="https://koma.3652424.xyz:8443"
                   value={draftUrl}
                   onChange={(e) => setDraftUrl(e.target.value)}
                 />
