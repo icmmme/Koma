@@ -1,3 +1,5 @@
+#[path = "browser_sync.rs"]
+mod browser_sync;
 use crate::ledger_days;
 use crate::settings::{load_dpapi_api_key, PrivacySettingsDto};
 use crate::DesktopState;
@@ -6,6 +8,7 @@ use dg_core::{Plan, Segment, Todo, UtcMs};
 use dg_win::{now_utc_and_mono, read_battery_status};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tracing::{debug, warn};
@@ -15,6 +18,26 @@ const ACTIVITY_SYNC_EVERY_N_TICKS: u32 = 3; // every 180s
 const MAX_SEGMENTS_PER_BATCH: usize = 200;
 const MIN_CLOUD_SEGMENT_MS: i64 = 2_000;
 const INCREMENTAL_OVERLAP_MS: i64 = 5 * 60_000;
+const CLOUD_HTTP_TIMEOUT_SECS: u64 = 20;
+const CLOUD_HTTP_CONNECT_TIMEOUT_SECS: u64 = 10;
+const CLOUD_HTTP_POOL_IDLE_SECS: u64 = 90;
+
+static CLOUD_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+/// Return a shared HTTP client so system proxy detection, TLS sessions, and HTTP/2 connections are reused.
+fn cloud_http_client() -> Result<&'static reqwest::Client, String> {
+    CLOUD_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(CLOUD_HTTP_TIMEOUT_SECS))
+                .connect_timeout(Duration::from_secs(CLOUD_HTTP_CONNECT_TIMEOUT_SECS))
+                .pool_idle_timeout(Duration::from_secs(CLOUD_HTTP_POOL_IDLE_SECS))
+                .build()
+                .map_err(|e| format!("http client init failed: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CloudSyncResultDto {
@@ -383,6 +406,7 @@ async fn post_today_activity(
             return Err(format!("activity sync HTTP {}", resp.status()));
         }
     }
+    browser_sync::upload(client, state, settings, base_url, token, &segments, since_end_ms).await?;
     Ok((total, max_end_ms))
 }
 
@@ -391,14 +415,11 @@ pub async fn trigger_cloud_sync_now_inner(
     state: &DesktopState,
 ) -> Result<CloudSyncResultDto, String> {
     let (settings, base_url, token) = load_cloud_credentials(state)?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("http client init failed: {e}"))?;
+    let client = cloud_http_client()?;
 
-    post_heartbeat(&client, state, &settings, &base_url, &token).await?;
+    post_heartbeat(client, state, &settings, &base_url, &token).await?;
     let (synced_segments, _) =
-        post_today_activity(&client, state, &settings, &base_url, &token, None).await?;
+        post_today_activity(client, state, &settings, &base_url, &token, None).await?;
 
     Ok(CloudSyncResultDto {
         ok: true,
@@ -413,10 +434,7 @@ pub async fn fetch_cloud_monitor_bundle_inner(
     date: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (_settings, base_url, token) = load_cloud_credentials(state)?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| format!("http client init failed: {e}"))?;
+    let client = cloud_http_client()?;
 
     let mut overview_req = client
         .get(format!("{base_url}/api/private/overview"))
@@ -455,10 +473,7 @@ pub async fn fetch_cloud_monitor_bundle_inner(
 /// Spawn non-blocking background heartbeat & incremental activity sync loop.
 pub fn spawn_cloud_sync_worker(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_secs(12))
-            .build()
-        else {
+        let Ok(client) = cloud_http_client() else {
             return;
         };
         let mut ticker = tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
@@ -483,7 +498,7 @@ pub fn spawn_cloud_sync_worker(app: AppHandle) {
                 continue;
             };
 
-            if let Err(err) = post_heartbeat(&client, &st, &settings, &base_url, &token).await {
+            if let Err(err) = post_heartbeat(client, &st, &settings, &base_url, &token).await {
                 warn!(%err, "cloud heartbeat sync failed");
                 continue;
             }
@@ -493,7 +508,7 @@ pub fn spawn_cloud_sync_worker(app: AppHandle) {
                 } else {
                     None
                 };
-                match post_today_activity(&client, &st, &settings, &base_url, &token, cutoff).await {
+                match post_today_activity(client, &st, &settings, &base_url, &token, cutoff).await {
                     Ok((count, next_end)) => {
                         if let Some(end_ms) = next_end {
                             last_synced_end_ms = last_synced_end_ms.max(end_ms);

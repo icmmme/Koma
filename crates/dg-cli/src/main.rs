@@ -215,7 +215,7 @@ async fn cmd_run(db_path: &Path, rules_path: &Path, ext_port: u16) -> Result<()>
 
     let ext_server = if ext_port > 0 {
         let token = generate_session_token();
-        let handle = start_ext_server(ext_port, token.clone(), tx.clone())
+        let handle = start_ext_server(ext_port, token.clone(), tx.clone(), now_utc_and_mono)
             .await
             .with_context(|| {
                 format!("failed to start extension HTTP bridge on 127.0.0.1:{ext_port}")

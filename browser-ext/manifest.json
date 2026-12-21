@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "DriftGuard Browser Bridge",
-  "version": "0.1.0",
-  "description": "Optional local-only companion extension for DriftGuard time ledger. Reports active tab URL and media state to localhost.",
-  "permissions": ["tabs", "storage"],
+  "name": "Koma Browser Bridge",
+  "version": "0.2.0",
+  "description": "将前台网页的站点、标题和有声状态发送给本机 Koma。",
+  "permissions": ["tabs", "storage", "alarms"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "DriftGuard Bridge"
+    "default_title": "Koma Bridge"
   }
 }

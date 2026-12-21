@@ -1,4 +1,3 @@
-use chrono::Utc;
 use dg_core::{MonoMs, Redacted, SystemSignal, UtcMs};
 use serde::Deserialize;
 use std::net::SocketAddr;
@@ -7,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tracing::debug;
 
 const MAX_HTTP_BYTES: usize = 16 * 1024;
 
@@ -19,6 +18,12 @@ struct BrowserEventPayload {
     incognito: bool,
     #[serde(default)]
     media_playing: bool,
+    #[serde(default)]
+    sync_site: bool,
+    event_type: Option<String>,
+    tab_id: Option<i64>,
+    window_id: Option<i64>,
+    reported_at_utc_ms: Option<i64>,
     browser: Option<String>,
 }
 
@@ -45,6 +50,7 @@ pub async fn start_ext_server(
     port: u16,
     token: String,
     signal_tx: mpsc::Sender<SystemSignal>,
+    clock: fn() -> (UtcMs, MonoMs),
 ) -> Result<ExtServerHandle, std::io::Error> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let addr = listener.local_addr()?;
@@ -58,7 +64,12 @@ pub async fn start_ext_server(
             let tok = Arc::clone(&expected_token);
             let tx = signal_tx.clone();
             tokio::spawn(async move {
-                if let Err(err) = handle_conn(stream, &tok, &tx).await {
+                if let Ok(Err(err)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    handle_conn(stream, &tok, &tx, clock),
+                )
+                .await
+                {
                     debug!(error = %err, "ext_server connection error");
                 }
             });
@@ -72,14 +83,36 @@ async fn handle_conn(
     mut stream: TcpStream,
     expected_token: &str,
     signal_tx: &mpsc::Sender<SystemSignal>,
+    clock: fn() -> (UtcMs, MonoMs),
 ) -> Result<(), std::io::Error> {
     let mut buf = vec![0_u8; MAX_HTTP_BYTES + 1];
-    let n = stream.read(&mut buf).await?;
-    if n == 0 {
-        return Ok(());
-    }
-    if n > MAX_HTTP_BYTES {
-        return write_http(&mut stream, 413, "Payload Too Large").await;
+    let mut n = 0;
+    loop {
+        let read = stream.read(&mut buf[n..]).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        n += read;
+        if n > MAX_HTTP_BYTES {
+            return write_http(&mut stream, 413, "Payload Too Large").await;
+        }
+        let Some(end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8_lossy(&buf[..end]);
+        let length = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("Content-Length"))
+            .map_or(0, |(_, value)| {
+                value.trim().parse::<usize>().unwrap_or(usize::MAX)
+            });
+        if length > MAX_HTTP_BYTES - end - 4 {
+            return write_http(&mut stream, 413, "Payload Too Large").await;
+        }
+        if n >= end + 4 + length {
+            break;
+        }
     }
 
     let raw = String::from_utf8_lossy(&buf[..n]);
@@ -113,11 +146,8 @@ async fn handle_conn(
         }
     }
 
-    if let Some(origin) = origin_header {
-        if !is_allowed_extension_origin(origin) {
-            warn!(origin, "rejected disallowed extension origin");
-            return write_http(&mut stream, 403, "Forbidden Origin").await;
-        }
+    if !origin_header.is_some_and(is_allowed_extension_origin) {
+        return write_http(&mut stream, 403, "Forbidden Origin").await;
     }
 
     let provided_token = auth_header.and_then(|h| {
@@ -137,9 +167,13 @@ async fn handle_conn(
         return write_http(&mut stream, 400, "Invalid JSON").await;
     };
 
-    let utc_ms = UtcMs::new(Utc::now().timestamp_millis());
-    let mono_ms = MonoMs::new(u64::try_from(utc_ms.as_i64().max(0)).unwrap_or(0));
-    let process_name = payload.browser.unwrap_or_else(|| "chrome.exe".to_string());
+    let (utc_ms, mono_ms) = clock();
+    let process_name = match payload.browser.as_deref() {
+        Some("msedge.exe") => "msedge.exe",
+        Some("ego.exe") => "ego.exe",
+        _ => "chrome.exe",
+    }
+    .to_owned();
 
     let signal = if payload.incognito {
         // Incognito windows never retain URLs or page titles.
@@ -155,6 +189,11 @@ async fn handle_conn(
             "url": payload.url,
             "media_playing": payload.media_playing,
             "source": "browser_ext",
+            "sync_site": payload.sync_site,
+            "event_type": payload.event_type,
+            "tab_id": payload.tab_id,
+            "window_id": payload.window_id,
+            "reported_at_utc_ms": payload.reported_at_utc_ms,
         });
         SystemSignal::ForegroundChanged {
             utc_ms,
@@ -225,9 +264,11 @@ mod tests {
     #[tokio::test]
     async fn ext_server_validates_token_origin_and_incognito_privacy() {
         let (tx, mut rx) = mpsc::channel(8);
-        let srv = start_ext_server(0, "secret_tok_123".to_string(), tx)
-            .await
-            .unwrap();
+        let srv = start_ext_server(0, "secret_tok_123".to_string(), tx, || {
+            (UtcMs::new(1000), MonoMs::new(77))
+        })
+        .await
+        .unwrap();
         let addr = srv.addr();
 
         // 1. Bad token -> 401

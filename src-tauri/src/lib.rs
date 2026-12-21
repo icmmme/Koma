@@ -314,6 +314,24 @@ impl DesktopState {
     }
 }
 
+fn browser_pairing_token() -> std::io::Result<String> {
+    use std::io::Write;
+    let path = data_dir().join("browser-token.txt");
+    if path.exists() {
+        let token = std::fs::read_to_string(path)?;
+        let token = token.trim();
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(std::io::Error::other("invalid browser pairing token file"));
+        }
+        return Ok(token.to_owned());
+    }
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| std::io::Error::other("random source unavailable"))?;
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::File::create_new(path)?.write_all(token.as_bytes())?;
+    Ok(token)
+}
+
 fn data_dir() -> PathBuf {
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         PathBuf::from(local_app_data).join("DriftGuard")
@@ -1676,6 +1694,15 @@ fn spawn_background_collector(
                 }
             };
 
+            let bridge = match browser_pairing_token() {
+                Ok(token) => {
+                    dg_runtime::start_ext_server(18765, token, tx.clone(), now_utc_and_mono).await
+                }
+                Err(err) => Err(err),
+            };
+            if let Err(err) = &bridge {
+                warn!(%err, "browser bridge unavailable, continuing Windows collection");
+            }
             let engine = CoreEngine::new(rules);
             let probe = Arc::new(DesktopIdleProbe(WinIdleProbe::new()));
             let runtime = Runtime::with_idle_probe(engine, storage, probe, tx)
