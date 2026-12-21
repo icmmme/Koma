@@ -3,19 +3,20 @@ package com.koma.monitor;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 
 public final class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
+                && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
         Prefs prefs = new Prefs(context);
         if (!prefs.isServiceEnabled() || prefs.getToken().isEmpty()) return;
         Intent svc = new Intent(context, KomaMonitorService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        RecoveryJob.schedule(context);
+        try {
             context.startForegroundService(svc);
-        } else {
-            context.startService(svc);
+        } catch (IllegalStateException | SecurityException denied) {
+            prefs.setLastSyncText("后台启动受限，已安排定期补传");
         }
     }
 }

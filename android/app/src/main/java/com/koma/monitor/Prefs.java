@@ -6,7 +6,7 @@ import android.os.Build;
 
 public final class Prefs {
     private static final String FILE = "koma_monitor_prefs";
-    public static final String DEFAULT_CLOUD_URL = "https://koma-monitor-api.koma-mmk.workers.dev";
+    public static final String DEFAULT_CLOUD_URL = "https://koma.3652424.xyz:8443";
 
     private final SharedPreferences sp;
 
@@ -29,7 +29,11 @@ public final class Prefs {
 
     public String getCloudUrl() {
         String v = sp.getString("cloud_url", DEFAULT_CLOUD_URL);
-        return v == null || v.trim().isEmpty() ? DEFAULT_CLOUD_URL : v.trim().replaceAll("/+$", "");
+        String url = v == null ? "" : v.trim().replaceAll("/+$", "");
+        if (url.isEmpty() || url.equalsIgnoreCase("https://koma.3652424.xyz")) {
+            return DEFAULT_CLOUD_URL;
+        }
+        return url;
     }
 
     public String getDeviceName() {
@@ -59,6 +63,20 @@ public final class Prefs {
         return sp.getString("last_sync_text", "尚未同步");
     }
 
+    public long getLastHeartbeatAt() {
+        return currentUploadTarget().equals(sp.getString("last_heartbeat_target", ""))
+                ? sp.getLong("last_heartbeat_at", 0) : 0;
+    }
+
+    public long getLastActivityUploadAt() {
+        return currentUploadTarget().equals(sp.getString("last_activity_upload_target", ""))
+                ? sp.getLong("last_activity_upload_at", 0) : 0;
+    }
+
+    public int getLastActivityUploadCount() {
+        return sp.getInt("last_activity_upload_count", 0);
+    }
+
     public void saveConfig(String url, String name, String id, String token, boolean locationEnabled) {
         SharedPreferences.Editor ed = sp.edit();
         ed.putString("cloud_url", url.trim().replaceAll("/+$", ""));
@@ -77,5 +95,24 @@ public final class Prefs {
 
     public void setLastSyncText(String text) {
         sp.edit().putString("last_sync_text", text).apply();
+    }
+
+    public void markHeartbeatSent(String url, String deviceId) {
+        sp.edit()
+                .putString("last_heartbeat_target", url + "\n" + deviceId)
+                .putLong("last_heartbeat_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    public void markActivitySent(String url, String deviceId, int count, long collectedAt) {
+        sp.edit()
+                .putString("last_activity_upload_target", url + "\n" + deviceId)
+                .putLong("last_activity_upload_at", collectedAt)
+                .putInt("last_activity_upload_count", count)
+                .apply();
+    }
+
+    private String currentUploadTarget() {
+        return getCloudUrl() + "\n" + getDeviceId();
     }
 }

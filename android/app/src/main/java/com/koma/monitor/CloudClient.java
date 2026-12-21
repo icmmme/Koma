@@ -6,15 +6,28 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 
 public final class CloudClient {
     private CloudClient() {}
+
+    static final class UploadException extends IOException {
+        final int statusCode;
+        final boolean dailyWriteLimitReached;
+
+        UploadException(int statusCode, String responseBody) {
+            super("HTTP " + statusCode);
+            this.statusCode = statusCode;
+            this.dailyWriteLimitReached = responseBody.toLowerCase(Locale.ROOT).contains("daily row write limit");
+        }
+    }
 
     public static void postHeartbeat(
             String baseUrl,
@@ -58,7 +71,8 @@ public final class CloudClient {
             String deviceId,
             String deviceName,
             List<UsageCollector.AppSegment> segments,
-            Location location
+            Location location,
+            String area
     ) throws Exception {
         int total = segments.size();
         int batchSize = 200;
@@ -91,7 +105,7 @@ public final class CloudClient {
                 if (location.hasAccuracy()) {
                     locObj.put("accuracy_m", location.getAccuracy());
                 }
-                locObj.put("place_name", String.format("%.4f, %.4f", location.getLatitude(), location.getLongitude()));
+                if (!area.isEmpty()) locObj.put("redacted_area", area);
                 locArr.put(locObj);
                 body.put("location_logs", locArr);
             }
@@ -101,7 +115,7 @@ public final class CloudClient {
         return total;
     }
 
-    private static void postJson(String endpoint, String token, String jsonBody) throws Exception {
+    static void postRaw(String endpoint, String token, String jsonBody) throws Exception {
         URL url = new URL(endpoint);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         try {
@@ -128,10 +142,14 @@ public final class CloudClient {
                         }
                     }
                 }
-                throw new RuntimeException("HTTP " + code + (err.length() > 0 ? ": " + err : ""));
+                throw new UploadException(code, err.toString());
             }
         } finally {
             conn.disconnect();
         }
+    }
+
+    private static void postJson(String endpoint, String token, String jsonBody) throws Exception {
+        postRaw(endpoint, token, jsonBody);
     }
 }

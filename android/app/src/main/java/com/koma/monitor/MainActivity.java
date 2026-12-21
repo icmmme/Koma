@@ -18,12 +18,16 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 public final class MainActivity extends AppCompatActivity {
     private Prefs prefs;
     private TextView tvStatus;
+    private TextView tvLastHeartbeat;
+    private TextView tvLastActivityUpload;
     private TextView tvLastSync;
     private TextView tvPermStatus;
     private Button btnToggleService;
@@ -33,6 +37,7 @@ public final class MainActivity extends AppCompatActivity {
     private EditText etToken;
     private CheckBox cbLocation;
     private BroadcastReceiver statusReceiver;
+    private boolean startFailed;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -41,6 +46,8 @@ public final class MainActivity extends AppCompatActivity {
         prefs = new Prefs(this);
 
         tvStatus = findViewById(R.id.tvStatus);
+        tvLastHeartbeat = findViewById(R.id.tvLastHeartbeat);
+        tvLastActivityUpload = findViewById(R.id.tvLastActivityUpload);
         tvLastSync = findViewById(R.id.tvLastSync);
         tvPermStatus = findViewById(R.id.tvPermStatus);
         btnToggleService = findViewById(R.id.btnToggleService);
@@ -69,10 +76,11 @@ public final class MainActivity extends AppCompatActivity {
 
         btnToggleService.setOnClickListener(v -> {
             saveFields();
-            if (KomaMonitorService.isRunning) {
+            if (prefs.isServiceEnabled()) {
                 prefs.setServiceEnabled(false);
+                RecoveryJob.cancel(this);
                 stopService(new Intent(this, KomaMonitorService.class));
-                refreshUi();
+                startFailed = false;
             } else {
                 if (prefs.getToken().isEmpty()) {
                     Toast.makeText(this, "请先填入写入 Token（INGEST_TOKEN）", Toast.LENGTH_SHORT).show();
@@ -80,8 +88,8 @@ public final class MainActivity extends AppCompatActivity {
                 }
                 prefs.setServiceEnabled(true);
                 startMonitorService(false);
-                refreshUi();
             }
+            refreshUi();
         });
 
         btnSyncNow.setOnClickListener(v -> {
@@ -91,8 +99,10 @@ public final class MainActivity extends AppCompatActivity {
                 return;
             }
             prefs.setServiceEnabled(true);
-            startMonitorService(true);
-            Toast.makeText(this, "已触发同步", Toast.LENGTH_SHORT).show();
+            if (startMonitorService(true)) {
+                Toast.makeText(this, "已触发同步", Toast.LENGTH_SHORT).show();
+            }
+            refreshUi();
         });
 
         btnGrantUsage.setOnClickListener(v ->
@@ -124,13 +134,17 @@ public final class MainActivity extends AppCompatActivity {
         );
     }
 
-    private void startMonitorService(boolean syncNow) {
+    private boolean startMonitorService(boolean syncNow) {
+        RecoveryJob.schedule(this);
         Intent svc = new Intent(this, KomaMonitorService.class);
         if (syncNow) svc.setAction(KomaMonitorService.ACTION_SYNC_NOW);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
             startForegroundService(svc);
-        } else {
-            startService(svc);
+            startFailed = false;
+            return true;
+        } catch (IllegalStateException | SecurityException e) {
+            startFailed = true;
+            return false;
         }
     }
 
@@ -161,6 +175,9 @@ public final class MainActivity extends AppCompatActivity {
         } else {
             registerReceiver(statusReceiver, new IntentFilter(KomaMonitorService.ACTION_STATUS_UPDATED));
         }
+        if (prefs.isServiceEnabled() && !KomaMonitorService.isRunning && !prefs.getToken().isEmpty()) {
+            startMonitorService(false);
+        }
         refreshUi();
     }
 
@@ -173,10 +190,30 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void refreshUi() {
+        boolean enabled = prefs.isServiceEnabled();
         boolean running = KomaMonitorService.isRunning;
-        tvStatus.setText(running ? "状态：正在后台监控与同步" : "状态：未启动");
-        btnToggleService.setText(running ? "停止后台监控" : "启动后台监控");
-        tvLastSync.setText("最近同步：" + prefs.getLastSyncText());
+        String serviceStatus = "已关闭";
+        if (enabled) {
+            if (running) {
+                serviceStatus = "正在后台监控";
+            } else if (prefs.getToken().isEmpty()) {
+                serviceStatus = "待配置写入 Token";
+            } else if (startFailed) {
+                serviceStatus = "启动失败，可点击「立即同步一次」重试";
+            } else {
+                serviceStatus = "已启用，服务暂未运行";
+            }
+        }
+        tvStatus.setText("采集服务：" + serviceStatus);
+        btnToggleService.setText(enabled ? "停止后台监控" : "启动后台监控");
+        tvLastHeartbeat.setText("最近心跳：" + uploadTime(prefs.getLastHeartbeatAt()));
+        long activityAt = prefs.getLastActivityUploadAt();
+        String activityText = uploadTime(activityAt);
+        if (activityAt > 0) {
+            activityText += " · " + prefs.getLastActivityUploadCount() + " 条时段";
+        }
+        tvLastActivityUpload.setText("最近一批应用记录：" + activityText);
+        tvLastSync.setText("最近尝试：" + prefs.getLastSyncText());
 
         boolean hasUsage = UsageCollector.hasUsageStatsPermission(this);
         boolean hasBattery = UsageCollector.isIgnoringBatteryOptimizations(this);
@@ -186,5 +223,11 @@ public final class MainActivity extends AppCompatActivity {
                         + "  ·  后台防杀：" + (hasBattery ? "已加入白名单" : "未设置")
                         + "  ·  定位：" + (hasLoc ? "已授权" : "未授权")
         );
+    }
+
+    private String uploadTime(long timestamp) {
+        if (timestamp <= 0) return "暂无确认时间";
+        return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
+                .format(new Date(timestamp));
     }
 }

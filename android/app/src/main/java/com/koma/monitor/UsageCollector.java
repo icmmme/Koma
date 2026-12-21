@@ -129,6 +129,9 @@ public final class UsageCollector {
         long midnightMs = cal.getTimeInMillis();
 
         UsageEvents events = usm.queryEvents(midnightMs, nowMs);
+        if (events == null) {
+            return new UsageSnapshot(activeScreen ? "手机使用中" : "锁屏待机", !activeScreen, new ArrayList<>());
+        }
         PackageManager pm = context.getPackageManager();
         Map<String, String> labelCache = new HashMap<>();
 

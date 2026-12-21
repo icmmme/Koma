@@ -40,17 +40,35 @@
                 android:id="@+id/tvStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="状态：未启动"
+                android:text="采集服务：已关闭"
                 android:textColor="#222E26"
                 android:textSize="15sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvLastHeartbeat"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="最近心跳：暂无确认时间"
+                android:textColor="#57645B"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvLastActivityUpload"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="最近一批应用记录：暂无确认时间"
+                android:textColor="#57645B"
+                android:textSize="13sp" />
 
             <TextView
                 android:id="@+id/tvLastSync"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="最近同步：尚未同步"
+                android:text="最近尝试：尚未同步"
                 android:textColor="#57645B"
                 android:textSize="13sp" />
 
@@ -181,7 +199,7 @@
                 android:id="@+id/etCloudUrl"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="https://koma-monitor-api.koma-mmk.workers.dev"
+                android:hint="https://koma.3652424.xyz:8443"
                 android:inputType="textUri"
                 android:singleLine="true"
                 android:textColor="#222E26"
