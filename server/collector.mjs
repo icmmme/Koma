@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createKomaMcpServer } from "./mcp-tools.mjs";
 import { ingestBrowser, browserRange } from "./browser.mjs";
 import { readdirSync, statSync } from "node:fs";
 import { timingSafeEqual, createHash, randomBytes } from "node:crypto";
@@ -131,6 +133,35 @@ function sessionId(req) {
   return req.headers.cookie?.split(/; */).find(x=>x.startsWith(cookieName+"="))?.slice(cookieName.length+1) || "";
 }
 
+async function localReadApi(pathWithQuery) {
+  const url = new URL(pathWithQuery, "http://localhost");
+  const path = url.pathname, q = url.searchParams;
+  if (path === "/v1/diagnostics") {
+    const devices = sql.prepare("SELECT device_id,name,platform,last_seen_utc_ms,status FROM devices ORDER BY platform,device_id").all();
+    const health = sql.prepare("SELECT max(latest_ts_utc_ms) AS latest_hr_ms, count(*) AS hr_buckets FROM health_hr_buckets").get();
+    const newestActivity = sql.prepare("SELECT max(end_utc_ms) AS latest_activity_ms FROM activity_segments").get();
+    const backupDir = env.KOMA_BACKUP_DIR || "/var/lib/koma/backups";
+    let backups = [];
+    try { backups = readdirSync(backupDir).filter(x => x.endsWith(".db")).map(name => ({name, mtime_ms: statSync(`${backupDir}/${name}`).mtimeMs})).sort((a,b) => b.mtime_ms-a.mtime_ms); } catch {}
+    const now = Date.now();
+    return {ok:true,generated_utc_ms:now,devices,health:{...health,latest_hr_age_ms:health.latest_hr_ms ? now-health.latest_hr_ms : null},latest_activity_ms:newestActivity.latest_activity_ms,latest_activity_age_ms:newestActivity.latest_activity_ms ? now-newestActivity.latest_activity_ms : null,backups:{count:backups.length,latest:backups[0]||null}};
+  }
+  const date = q.get("date");
+  if (date && !isValidDateIso(date)) throw Error("Invalid date");
+  const day = resolveDateIso(date,tz), midnight = Date.parse(day+"T00:00:00+08:00");
+  const deviceId = q.get("device_id") || null;
+  return await transaction(async () => {
+    if (path === "/v1/browser/summary") {
+      const from = Number(q.get("from") ?? midnight), to = Number(q.get("to") ?? midnight+86400000);
+      if (![from,to].every(Number.isSafeInteger) || from<0 || to<=from || to-from>31*86400000) throw Error("invalid range");
+      const {segments,...summary} = browserRange(sql,from,to,deviceId); return summary;
+    }
+    if (path === "/api/private/day") { const result = await queryDay(db,day,deviceId,"private",tz); result.browser_segments = browserRange(sql,midnight,midnight+86400000,deviceId).segments; return result; }
+    if (path === "/api/private/overview") return queryOverview(db,day,"private",tz);
+    return null;
+  });
+}
+
 async function handle(req,res) {
   const url = new URL(req.url,"http://localhost");
   const path = url.pathname;
@@ -140,6 +171,25 @@ async function handle(req,res) {
       "Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"Content-Type,Authorization",
       "Access-Control-Allow-Methods":"GET,POST,OPTIONS"});
     res.end(JSON.stringify(value));
+  }
+  if (path === "/mcp") {
+    if (req.method === "OPTIONS") {
+      res.writeHead(204,{"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"Mcp-Session-Id,Mcp-Protocol-Version,Authorization,Content-Type","Access-Control-Allow-Methods":"GET,POST,DELETE,OPTIONS","Access-Control-Expose-Headers":"Mcp-Session-Id,Mcp-Protocol-Version"});
+      return res.end();
+    }
+    if (!authorized(req,env.KOMA_READ_TOKEN)) return send(401,{error:"Unauthorized"});
+    if (req.method === "GET" || req.method === "DELETE") return send(405,{error:"Method Not Allowed"});
+    if (req.method !== "POST") return send(405,{error:"Method Not Allowed"});
+    const parts=[]; let size=0;
+    for await (const chunk of req) { size += chunk.length; if (size > 262144) return send(413,{error:"Too large"}); parts.push(chunk); }
+    let body; try { body = JSON.parse(Buffer.concat(parts).toString("utf8")); } catch { return send(400,{error:"Invalid JSON"}); }
+    const transport = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse:true});
+    const mcpServer = createKomaMcpServer(localReadApi);
+    const close = () => { try { transport.close(); } catch {} try { mcpServer.close(); } catch {} };
+    res.on("close",close);
+    try { await mcpServer.connect(transport); await transport.handleRequest(req,res,body); }
+    finally { close(); }
+    return;
   }
   if (req.method === "OPTIONS") return send(204,null);
   if (path === "/healthz") return send(200,{ok:true,service:"koma-collector"});

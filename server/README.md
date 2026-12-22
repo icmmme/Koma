@@ -41,3 +41,5 @@ python -m unittest discover -s server
 ## 集成测试
 
 先构建 Web 和 Collector，准备 Playwright Chromium 和桌面端 Rust 测试可执行文件。运行 `node server/check-browser.mjs <测试程序路径>`。测试使用独立浏览器配置、回环地址和临时 SQLite，模拟 Windows 前台时段。不会向线上写入测试网站。
+
+MCP 同时提供无状态 Streamable HTTP 只读端点 `POST /mcp`。远程客户端（如 PA）可使用 `StreamableHTTPClientTransport` 直连 `https://koma.3652424.xyz:8443/mcp`，通过 `Authorization: Bearer <KOMA_READ_TOKEN>` 提供只读密钥。
