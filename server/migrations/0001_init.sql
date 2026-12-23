@@ -1,4 +1,4 @@
--- Koma 24h Personal Monitoring Hub - Initial D1 Schema
+-- Koma Collector. Existing activity tables may retain unused legacy columns.
 
 CREATE TABLE IF NOT EXISTS devices (
   device_id TEXT PRIMARY KEY,
@@ -22,8 +22,6 @@ CREATE TABLE IF NOT EXISTS activity_segments (
   app_name TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL DEFAULT '',
-  plan_id TEXT NOT NULL DEFAULT '',
-  plan_name TEXT NOT NULL DEFAULT '',
   is_idle INTEGER NOT NULL DEFAULT 0,
   is_blacklisted INTEGER NOT NULL DEFAULT 0,
   updated_utc_ms INTEGER NOT NULL,

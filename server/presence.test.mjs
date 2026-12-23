@@ -12,7 +12,7 @@ const app = (start,end,extra = {}) => ({
 });
 const day = (segments,extra = {}) => ({swimlanes:[{...pc,segments}], ...extra});
 const snapshot = (devices, todayDay = {}, time = nowMs, diagnostics = {}) =>
-  buildPresenceSnapshot({nowMs:time,overview:{devices},todayDay,diagnostics});
+  buildPresenceSnapshot({nowMs:time,todayDay:{...todayDay,devices},diagnostics});
 function state(result, presence, confidence) {
   assert.deepEqual([result.presence,result.confidence],[presence,confidence]);
 }
@@ -76,7 +76,7 @@ test("summary falls back only when both categories are empty, clips and ranks", 
   const segments = [app(nowMs-41*min,nowMs-31*min),app(nowMs-29*min,nowMs,{is_idle:true}),
     app(nowMs-20*min,nowMs,{is_blacklisted:true,app_name:"hidden"})];
   const summary = () => snapshot([],day(segments,{browser_segments:[site]})).recent_activity_30m;
-  assert.deepEqual(summary(),{window_min:60,top_apps:[{app_name:"Code",duration_min:10}],
+  assert.deepEqual(summary(),{window_min:60,top_apps:[{app_name:"Visual Studio Code",duration_min:10}],
     top_sites:[{domain:site.domain,category:"video",duration_min:19,audible:true}],audible:true});
   site.end_utc_ms = nowMs-min;
   assert.equal(summary().window_min,30);
@@ -109,6 +109,24 @@ test("recent activity clips, merges across days per device and separates idle", 
   assert.deepEqual(result.items.map(x => [x.duration_min,x.is_idle]),[[4,false],[1,true]]);
   assert.equal(result.items[0].start,result.from);
   assert.equal(result.items[1].end,result.to);
+});
+
+test("recent activity merges aliases per device and private time stays anonymous", () => {
+  const data = day([
+    app(nowMs-12*min,nowMs-8*min,{app_name:"Weixin.EXE"}),
+    app(nowMs-8*min,nowMs-4*min,{app_name:"WeChat.app"}),
+    app(nowMs-6*min,nowMs-2*min,{device_id:"phone",app_name:"com.tencent.mm"}),
+    app(nowMs-4*min,nowMs,{app_name:"hidden.exe",is_blacklisted:true}),
+    app(nowMs-2*min,nowMs,{device_id:"phone",is_idle:true}),
+  ]);
+  const recent = buildRecentActivity({nowMs,days:[data]});
+  assert.deepEqual(recent.items.map(r => [r.device_id,r.app_name,r.duration_min,r.is_idle]),[
+    ["pc","微信",8,false],["phone","微信",4,false],["phone","Visual Studio Code",2,true],
+  ]);
+  const status = snapshot([pc],data);
+  assert.deepEqual(status.recent_activity_30m.top_apps,[{app_name:"微信",duration_min:12}]);
+  assert.equal(status.continuous_active_min,12);
+  assert.doesNotMatch(JSON.stringify([recent,status]),/hidden/);
 });
 
 test("latest 40 in ascending order and strict redaction in both outputs", () => {

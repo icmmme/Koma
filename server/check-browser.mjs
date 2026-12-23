@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { hostedSite } from "./web-fixture.mjs";
 import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
 import assert from "node:assert/strict";
@@ -15,14 +16,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const { chromium } = createRequire(import.meta.url)("playwright");
 const temp = await mkdtemp(join(tmpdir(),"koma-test-"));
 const key = randomUUID();
+const readKey = randomUUID();
 const ready = join(temp,"ready");
-const fixture=createServer(async (req,res)=>{
-  const path = new URL(req.url,"http://localhost").pathname;
-  if (path==="/" || /^[/]assets[/][a-zA-Z0-9_.-]+$/.test(path)) {
-    res.setHeader("Content-Type",path==="/"?"text/html":path.endsWith(".js")?"text/javascript":"text/css");
-    res.end(await readFile(resolve("web/dist",path==="/"?"index.html":path.slice(1))));
-    return;
-  }
+const fixture=createServer((req,res)=>{
   res.setHeader("Content-Type","text/html");
   res.end("<title>"+(req.url.startsWith("/second")?"Second":"First")+"</title>");
 });
@@ -31,8 +27,11 @@ await once(fixture,"listening");
 const origin = "http://127.0.0.1:"+fixture.address().port;
 const port = 29857;
 const base = "http://127.0.0.1:"+port;
+const site=hostedSite(base);
+site.listen(0,"127.0.0.1");
+await once(site,"listening");
 const collector=spawn(process.execPath,["server/dist/collector.mjs"],{
-  env:{...process.env,KOMA_PORT:String(port),KOMA_INGEST_TOKEN:key,KOMA_DB_PATH:join(temp,"test.db")},stdio:"inherit"
+  env:{...process.env,KOMA_PORT:String(port),KOMA_INGEST_TOKEN:key,KOMA_READ_TOKEN:readKey,KOMA_DB_PATH:join(temp,"test.db")},stdio:"inherit"
 });
 const rust=spawn(process.argv[2],["--ignored","browser_integration"],{
   env:{...process.env,KOMA_TEST_KEY:key,KOMA_TEST_READY:ready,KOMA_TEST_PORT:String(port)},stdio:"inherit"
@@ -55,26 +54,19 @@ try {
   const [code]=await done;
   assert.equal(code,0);
   await client.connect(new StdioClientTransport({command:process.execPath,args:["server/mcp-server.mjs"],
-    env:{KOMA_API_URL:base,KOMA_READ_TOKEN:key}}));
+    env:{KOMA_API_URL:base,KOMA_READ_TOKEN:readKey}}));
   const summary=await client.callTool({name:"browser_summary",arguments:{}});
   const data=JSON.parse(summary.content[0].text);
   assert.equal(data.sites[0].domain,"127.0.0.1");
   assert.ok(data.sites[0].duration_ms>0);
-  const day=await (await fetch(base+"/api/private/day",{headers:{Authorization:"Bearer "+key}})).json();
+  const day=await (await fetch(base+"/api/private/day",{headers:{Authorization:"Bearer "+readKey}})).json();
   assert.ok(day.browser_segments.length>0);
   assert.ok(!JSON.stringify(day.browser_segments).includes("secret"));
   // Exercise the built Web journal against the private, disposable Collector.
-  await page.goto(origin+"/?view=monitor&api="+base);
+  await page.goto("http://127.0.0.1:"+site.address().port+"/#timeline");
   page.setDefaultTimeout(5000);
-  async function section(name) {
-    const button=page.getByRole("button",{name,exact:true});
-    if (!await button.isVisible()) await page.getByRole("button",{name:"打开导航"}).first().click();
-    await button.first().click();
-  }
-  await section("数据保存");
-  await page.locator('input[name="readKey"]').fill(key);
-  await page.locator('form:has(input[name="readKey"]) button').click();
-  await section("时间线");
+  await page.locator('input[name="key"]').fill(readKey);
+  await page.getByRole("button",{name:"进入 Koma"}).click();
   await page.locator(".journal-sites").waitFor().catch(async error=>{
     console.error((await page.locator("body").innerText()).slice(0,330));
     throw error;
@@ -88,4 +80,5 @@ try {
   collector.kill();
   rust.kill();
   fixture.close();
+  site.close();
 }

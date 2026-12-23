@@ -1,15 +1,20 @@
 {
-  "name": "server",
+  "name": "koma-collector",
   "version": "1.0.0",
-  "description": "当前入口为 `https://koma.3652424.xyz:8443`。DNS 仅解析域名。海外 VPS 的 Nginx 监听 8443，直接转发给同机的 127.0.0.1:4823。80 端口提供 HTTP-01 验证，443 保留给原有服务。客户端地址无需额外路径。",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "private": true,
   "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild collector.mjs --bundle --platform=node --target=node24 --format=esm --loader:.sql=text --outfile=dist/collector.mjs",
+    "start": "node dist/collector.mjs",
+    "test": "npm run typecheck && npm run build && node --test test/*.test.ts test/*.test.js *.test.mjs ../shared/activity.test.mjs && python -m unittest discover -s ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.27.0",
+    "typescript": "^5.9.3"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.7"

@@ -1,51 +1,31 @@
-import { describe, expect, it } from "vitest";
-import { extractBearerToken, timingSafeEqualStrings, verifyBearer } from "../src/auth";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
 import {
   bucket5MinUtcMs,
   mergeHeartRateSampleIntoBucket,
   mergeSleepSessionList,
   normalizeSleepSession,
-} from "../src/health";
-import { inferAwakeStatus, redactActivityRow } from "../src/query";
-import { formatLocalDate, formatLocalHour } from "../src/tz";
+} from "../domain/health.ts";
+import { inferAwakeStatus, redactActivityRow } from "../domain/query.ts";
+import { formatLocalDate, formatLocalHour } from "../domain/tz.ts";
 
-describe("Worker time zones", () => {
+describe("Collector time zones", () => {
   it("keeps local dates and hours separate across alternating time zones", () => {
     const midnight = new Date("2026-12-07T16:00:00Z");
-    expect(formatLocalDate(midnight)).toBe("2026-12-08");
-    expect(formatLocalDate(midnight, "America/Los_Angeles")).toBe("2026-12-07");
-    expect(formatLocalDate(midnight, "")).toBe("2026-12-08");
-    expect(formatLocalHour(midnight)).toBe(0);
-    expect(formatLocalHour(midnight, "America/Los_Angeles")).toBe(8);
-    expect(formatLocalHour(midnight, "")).toBe(0);
+    assert.equal(formatLocalDate(midnight), "2026-12-08");
+    assert.equal(formatLocalDate(midnight, "America/Los_Angeles"), "2026-12-07");
+    assert.equal(formatLocalDate(midnight, ""), "2026-12-08");
+    assert.equal(formatLocalHour(midnight), 0);
+    assert.equal(formatLocalHour(midnight, "America/Los_Angeles"), 8);
+    assert.equal(formatLocalHour(midnight, ""), 0);
   });
 
   it("uses the offset at the timestamp when a cached zone crosses daylight saving time", () => {
     const tz = "America/Los_Angeles";
-    expect(formatLocalHour(new Date("2026-03-08T09:59:00Z"), tz)).toBe(1);
-    expect(formatLocalHour(new Date("2026-03-08T10:00:00Z"), tz)).toBe(3);
-    expect(formatLocalHour(new Date("2026-11-01T08:30:00Z"), tz)).toBe(1);
-    expect(formatLocalHour(new Date("2026-11-01T09:30:00Z"), tz)).toBe(1);
-  });
-});
-
-describe("auth timing-safe token helpers", () => {
-  it("verifies bearer tokens securely and rejects mismatched or short secrets", async () => {
-    const token = "koma-secret-token-123456";
-    expect(await timingSafeEqualStrings(token, token)).toBe(true);
-    expect(await timingSafeEqualStrings(token, "koma-secret-token-123457")).toBe(false);
-
-    const okReq = new Request("https://example.com/api/health", {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const badReq = new Request("https://example.com/api/health", {
-      headers: { Authorization: "Bearer wrong-token-12345678" },
-    });
-
-    expect(extractBearerToken(okReq)).toBe(token);
-    expect(await verifyBearer(okReq, token)).toBe(true);
-    expect(await verifyBearer(badReq, token)).toBe(false);
-    expect(await verifyBearer(okReq, "short")).toBe(false);
+    assert.equal(formatLocalHour(new Date("2026-03-08T09:59:00Z"), tz), 1);
+    assert.equal(formatLocalHour(new Date("2026-03-08T10:00:00Z"), tz), 3);
+    assert.equal(formatLocalHour(new Date("2026-11-01T08:30:00Z"), tz), 1);
+    assert.equal(formatLocalHour(new Date("2026-11-01T09:30:00Z"), tz), 1);
   });
 });
 
@@ -87,14 +67,14 @@ describe("band-health-sync sleep normalization and overlap merge", () => {
       "Asia/Shanghai"
     );
 
-    expect(session).not.toBeNull();
-    expect(session?.wake_date_iso).toBe("2026-12-07");
-    expect(session?.duration_min).toBe(460);
-    expect(session?.deep_min).toBe(90);
-    expect(session?.light_min).toBe(240);
-    expect(session?.rem_min).toBe(90);
-    expect(session?.awake_min).toBe(10);
-    expect(session?.score).toBe(86);
+    assert.notEqual(session, null);
+    assert.equal(session?.wake_date_iso, "2026-12-07");
+    assert.equal(session?.duration_min, 460);
+    assert.equal(session?.deep_min, 90);
+    assert.equal(session?.light_min, 240);
+    assert.equal(session?.rem_min, 90);
+    assert.equal(session?.awake_min, 10);
+    assert.equal(session?.score, 86);
   });
 
   it("replaces overlapping incomplete sleep night and preserves separate nap", () => {
@@ -124,10 +104,10 @@ describe("band-health-sync sleep normalization and overlap merge", () => {
     )!;
 
     const merged = mergeSleepSessionList([partialNight], [extendedNight, nap]);
-    expect(merged).toHaveLength(2);
-    expect(merged[0].end_utc_ms).toBe(extendedNight.end_utc_ms);
-    expect(merged[0].duration_min).toBe(455);
-    expect(merged[1].duration_min).toBe(40);
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].end_utc_ms, extendedNight.end_utc_ms);
+    assert.equal(merged[0].duration_min, 455);
+    assert.equal(merged[1].duration_min, 40);
   });
 });
 
@@ -135,20 +115,20 @@ describe("5-minute heart rate buckets", () => {
   it("groups samples into 5-minute buckets and merges idempotently", () => {
     const ts1 = Date.parse("2026-12-07T10:01:00+08:00");
     const ts2 = Date.parse("2026-12-07T10:04:00+08:00");
-    expect(bucket5MinUtcMs(ts1)).toBe(bucket5MinUtcMs(ts2));
+    assert.equal(bucket5MinUtcMs(ts1), bucket5MinUtcMs(ts2));
 
     const first = mergeHeartRateSampleIntoBucket(null, "2026-12-07", ts1, 72);
     const second = mergeHeartRateSampleIntoBucket(first, "2026-12-07", ts2, 84);
-    expect(second.min_bpm).toBe(72);
-    expect(second.max_bpm).toBe(84);
-    expect(second.avg_bpm).toBe(78);
-    expect(second.latest_bpm).toBe(84);
-    expect(second.sample_count).toBe(2);
+    assert.equal(second.min_bpm, 72);
+    assert.equal(second.max_bpm, 84);
+    assert.equal(second.avg_bpm, 78);
+    assert.equal(second.latest_bpm, 84);
+    assert.equal(second.sample_count, 2);
 
     // Re-uploading the exact latest timestamp stays idempotent
     const replay = mergeHeartRateSampleIntoBucket(second, "2026-12-07", ts2, 84);
-    expect(replay.sample_count).toBe(2);
-    expect(replay.avg_bpm).toBe(78);
+    assert.equal(replay.sample_count, 2);
+    assert.equal(replay.avg_bpm, 78);
   });
 });
 
@@ -161,8 +141,6 @@ describe("public vs private redaction", () => {
       app_name: "VS Code",
       title: "secret-repo - index.ts",
       category: "开发",
-      plan_id: "prod",
-      plan_name: "个人产品",
       is_idle: 0,
       is_blacklisted: 0,
     };
@@ -170,21 +148,19 @@ describe("public vs private redaction", () => {
       ...normalRow,
       app_name: "1Password",
       title: "Vault - Bank",
-      plan_name: "Vault",
       is_blacklisted: 1,
     };
 
     const pubNormal = redactActivityRow(normalRow, "桌面主机", "windows", "public", "Asia/Shanghai");
-    expect(pubNormal.app_name).toBe("VS Code");
-    expect(pubNormal.title).toBe("");
+    assert.equal(pubNormal.app_name, "VS Code");
+    assert.equal(pubNormal.title, "");
 
     const privNormal = redactActivityRow(normalRow, "桌面主机", "windows", "private", "Asia/Shanghai");
-    expect(privNormal.title).toBe("secret-repo - index.ts");
+    assert.equal(privNormal.title, "secret-repo - index.ts");
 
     const pubSecret = redactActivityRow(secretRow, "桌面主机", "windows", "public", "Asia/Shanghai");
-    expect(pubSecret.app_name).toBe("私密活动");
-    expect(pubSecret.title).toBe("");
-    expect(pubSecret.plan_name).toBe("私密活动");
+    assert.equal(pubSecret.app_name, "私密活动");
+    assert.equal(pubSecret.title, "");
   });
 
   it("infers awake status from active device heartbeat", () => {
@@ -211,6 +187,6 @@ describe("public vs private redaction", () => {
       "Asia/Shanghai",
       now
     );
-    expect(status).toBe("awake");
+    assert.equal(status, "awake");
   });
 });

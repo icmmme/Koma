@@ -11,6 +11,9 @@ if (baseUrl.protocol !== "https:" && !["localhost","127.0.0.1"].includes(baseUrl
   throw Error("Remote Collector requires HTTPS");
 async function api(path) {
   const response = await fetch(base + path, {redirect:"error",signal:AbortSignal.timeout(15000),headers: {Authorization: `Bearer ${token}`, accept: "application/json"}});
+  if ((response.status === 404 || response.status === 405) && path.startsWith("/api/private/journal")) {
+    return api(path.replace("/api/private/journal", "/api/private/day"));
+  }
   if (!response.ok) throw new Error(`${path} HTTP ${response.status}`);
   return response.json();
 }

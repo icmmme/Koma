@@ -8,7 +8,8 @@ export function ingestBrowser(sql, data) {
   const write = sql.prepare(`INSERT INTO events VALUES(?,?,'browser','browser_tab',?,?,?,?)
     ON CONFLICT(event_id) DO UPDATE SET end_utc_ms=excluded.end_utc_ms,
       payload_json=excluded.payload_json, received_utc_ms=excluded.received_utc_ms
-    WHERE excluded.end_utc_ms >= events.end_utc_ms AND excluded.payload_json != events.payload_json`);
+    WHERE excluded.end_utc_ms > events.end_utc_ms
+       OR (excluded.end_utc_ms = events.end_utc_ms AND excluded.payload_json != events.payload_json)`);
   let changed = 0;
   for (const event of data.events) {
     const {start_utc_ms:start,end_utc_ms:end,browser="chrome.exe"} = event;
@@ -24,7 +25,6 @@ export function ingestBrowser(sql, data) {
     }
     const key = createHash("sha256").update(JSON.stringify(["browser",id,start])).digest("hex");
     const body = JSON.stringify({domain,browser,event_type:event.event_type || "browser_visit",
-      tab_id:event.tab_id ?? null,window_id:event.window_id ?? null,
       media_playing:event.media_playing===true,
       title:typeof event.title==="string" ? event.title.slice(0,256) : ""});
     changed += write.run(key,id,start,end,body,Date.now()).changes;
@@ -32,13 +32,12 @@ export function ingestBrowser(sql, data) {
   return {ok:true,accepted:data.events.length,changed};
 }
 
-export function browserRange(sql, from, to, deviceId) {
+export function browserSegments(sql, from, to, deviceId) {
   const rows = sql.prepare(`SELECT device_id,start_utc_ms,end_utc_ms,payload_json
     FROM events WHERE source='browser' AND start_utc_ms>=? AND start_utc_ms<? AND end_utc_ms>?
     AND (? IS NULL OR device_id=?) ORDER BY device_id,start_utc_ms,received_utc_ms DESC`)
     .all(from-86400000,to,from,deviceId,deviceId);
   const segments = [];
-  const totals = new Map();
   let last;
   for (const r of rows) {
     const {domain,browser,media_playing,title} = JSON.parse(r.payload_json);
@@ -53,6 +52,11 @@ export function browserRange(sql, from, to, deviceId) {
       segments.push(last);
     }
   }
+  return segments.filter(s=>s.end_utc_ms>s.start_utc_ms);
+}
+
+export function summarizeSites(segments) {
+  const totals = new Map();
   for (const s of segments) {
     const duration = s.end_utc_ms-s.start_utc_ms;
     if (duration<=0) continue;
@@ -61,6 +65,10 @@ export function browserRange(sql, from, to, deviceId) {
     if (s.media_playing) row.audible_ms += duration;
     totals.set(s.domain,row);
   }
-  return {from,to,sites:[...totals.values()].sort((a,b)=>b.duration_ms-a.duration_ms),
-    segments:segments.filter(s=>s.end_utc_ms>s.start_utc_ms)};
+  return [...totals.values()].sort((a,b)=>b.duration_ms-a.duration_ms);
+}
+
+export function browserRange(sql, from, to, deviceId) {
+  const segments = browserSegments(sql, from, to, deviceId);
+  return {from,to,sites:summarizeSites(segments),segments};
 }

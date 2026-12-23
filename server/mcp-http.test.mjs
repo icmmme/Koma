@@ -18,7 +18,7 @@ async function waitReady(url, child) {
 test("Streamable HTTP MCP endpoint", async t => {
   const dir = await mkdtemp(join(tmpdir(),"koma-mcp-"));
   const port = 18000 + Math.floor(Math.random()*1000), read=token(), ingest=token();
-  const child = spawn(process.execPath,[join(process.cwd(),"server/dist/collector.mjs")],{env:{...process.env,KOMA_DB_PATH:join(dir,"collector.db"),KOMA_PORT:String(port),KOMA_READ_TOKEN:read,KOMA_INGEST_TOKEN:ingest},stdio:["ignore","ignore","pipe"]});
+  const child = spawn(process.execPath,[join(import.meta.dirname,"dist/collector.mjs")],{env:{...process.env,KOMA_DB_PATH:join(dir,"collector.db"),KOMA_PORT:String(port),KOMA_READ_TOKEN:read,KOMA_INGEST_TOKEN:ingest},stdio:["ignore","ignore","pipe"]});
   try {
     const base=`http://127.0.0.1:${port}`; await waitReady(base,child);
     for (const authorization of [undefined,"Bearer wrong",`Bearer ${ingest}`]) {
@@ -35,6 +35,27 @@ test("Streamable HTTP MCP endpoint", async t => {
       const text=result.content.find(x=>x.type==="text")?.text; assert.doesNotThrow(()=>JSON.parse(text));
       assert.doesNotMatch(text,/"(?:title|lat|lng|url)"\s*:/i);
     }
+    const date="2026-12-07", midnight=Date.parse(date+"T00:00:00+08:00"), min=60000;
+    const segment=(start,end,app_name,flags)=>({start_utc_ms:midnight+start*min,end_utc_ms:midnight+end*min,app_name,...flags});
+    for (const [device_id,segments] of [
+      ["pc",[segment(-10,45,"Weixin.exe"),segment(45,60,"idle",{is_idle:true})]],
+      ["phone",[segment(30,60,"com.tencent.mm"),segment(60,65,"hidden",{is_blacklisted:true})]],
+    ]) {
+      const response = await fetch(base+"/api/activity",{method:"POST",headers:{Authorization:`Bearer ${ingest}`,"Content-Type":"application/json"},body:JSON.stringify({device_id,segments})});
+      assert.equal(response.status,200);
+    }
+    const get = async name => (await client.callTool({name,arguments:{date}})).content[0].text;
+    const visits = await fetch(base+"/v1/browser/events",{method:"POST",headers:{Authorization:`Bearer ${ingest}`},
+      body:JSON.stringify({device_id:"pc",events:[{domain:"example.org",start_utc_ms:midnight-min,end_utc_ms:midnight+min,media_playing:true}]})});
+    assert.equal(visits.status,200);
+    const review = JSON.parse(await get("daily_review"));
+    assert.deepEqual([review.device_total_ms,review.active_ms,review.duplicate_ms],[80*min,65*min,15*min]);
+    assert.deepEqual(review.hourly_active_ms.slice(0,2),[60*min,5*min]);
+    assert.deepEqual(review.top_sites,[{domain:"example.org",duration_ms:min,audible_ms:min}]);
+    assert.deepEqual(review.top_apps,[{app_name:"微信",duration_ms:75*min,pct:94},{app_name:"私密活动",duration_ms:5*min,pct:6}]);
+    const summary = await get("activity_summary");
+    assert.match(summary,/微信: 1\.25 小时/);
+    assert.doesNotMatch(summary,/hidden|idle|Weixin|com\.tencent/);
     await client.close();
   } finally {
     if (child.exitCode === null) {

@@ -1,10 +1,10 @@
 // Run after building web/dist-web and server/dist. Uses a temporary database.
 import { createRequire } from "node:module";
-import { createServer, request } from "node:http";
-import { readFile, mkdtemp } from "node:fs/promises";
+import { hostedSite } from "./web-fixture.mjs";
+import { mkdtemp } from "node:fs/promises";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { resolve,join } from "node:path";
+import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
@@ -16,19 +16,7 @@ const key=randomUUID(), write=randomUUID();
 const collector=spawn(process.execPath,["server/dist/collector.mjs"],{stdio:"inherit",env:{
   ...process.env,KOMA_DB_PATH:join(dir,"test.db"),KOMA_INGEST_TOKEN:write,KOMA_READ_TOKEN:key,KOMA_PORT:"29849"
 }});
-const site=createServer(async(req,res)=>{
-  if(req.url.startsWith("/api/")||req.url.startsWith("/v1/")){
-    const proxy=request("http://127.0.0.1:29849"+req.url,{method:req.method,headers:req.headers},r=>{
-      res.writeHead(r.statusCode,r.headers);r.pipe(res);
-    });
-    proxy.on("error",()=>{res.writeHead(502);res.end();});
-    req.pipe(proxy);return;
-  }
-  const path=req.url==="/"?"/index.html":req.url;
-  if(!/^\/(assets\/)?[\w.-]+$/.test(path)){res.writeHead(404);res.end();return;}
-  res.setHeader("Content-Type",path.endsWith("js")?"text/javascript":path.endsWith("css")?"text/css":path.endsWith("svg")?"image/svg+xml":"text/html");
-  res.end(await readFile(resolve("web/dist-web",path.slice(1))));
-});
+const site=hostedSite("http://127.0.0.1:29849");
 site.listen(0,"127.0.0.1");
 await once(site,"listening");
 const url="http://127.0.0.1:"+site.address().port;

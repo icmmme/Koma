@@ -1,4 +1,5 @@
-import { DEFAULT_TIMEZONE, formatLocalDate, formatLocalHour, isValidDateIso, resolveDateIso } from "./tz";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { DEFAULT_TIMEZONE, formatLocalDate, formatLocalHour, isValidDateIso, resolveDateIso } from "./tz.ts";
 
 export interface NormalizedSleepStage {
   stage: string;
@@ -21,7 +22,7 @@ export interface NormalizedSleepSession {
   stages: NormalizedSleepStage[];
 }
 
-export interface HeartRateBucketRecord {
+export type HeartRateBucketRecord = {
   date_iso: string;
   bucket_utc_ms: number;
   latest_ts_utc_ms: number;
@@ -30,7 +31,7 @@ export interface HeartRateBucketRecord {
   min_bpm: number;
   max_bpm: number;
   sample_count: number;
-}
+};
 
 export function bucket5MinUtcMs(tsUtcMs: number): number {
   return Math.floor(tsUtcMs / 300_000) * 300_000;
@@ -233,7 +234,7 @@ export function mergeHeartRateSampleIntoBucket(
   };
 }
 
-interface HealthDailyRow {
+type HealthDailyRow = {
   date_iso: string;
   steps: number;
   hourly_steps_json: string;
@@ -248,7 +249,7 @@ interface HealthDailyRow {
   band_updated_utc_ms: number | null;
   workouts_json: string;
   updated_utc_ms: number;
-}
+};
 
 function parseJsonRecord(raw: string): Record<string, number> {
   try {
@@ -262,22 +263,69 @@ function parseJsonRecord(raw: string): Record<string, number> {
   return {};
 }
 
-function parseJsonArray(raw: string): Array<Record<string, unknown>> {
+function parseJsonArray<T = Record<string, unknown>>(raw: string): T[] {
   try {
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) return parsed as Array<Record<string, unknown>>;
+    if (Array.isArray(parsed)) return parsed as T[];
   } catch {
     // ignore malformed json
   }
   return [];
 }
 
-export async function ingestHealthPayload(
-  db: D1Database,
+type SleepRow = Omit<NormalizedSleepSession, "stages"> & { stages_json: string };
+
+function writeSleepSessions(db: DatabaseSync, byWakeDate: Map<string, NormalizedSleepSession[]>, nowMs: number) {
+  const selectSessions = db.prepare(
+    `SELECT wake_date_iso, start_utc_ms, end_utc_ms, duration_min, deep_min, light_min, rem_min, awake_min, score, source, stages_json
+     FROM sleep_sessions WHERE wake_date_iso = ? ORDER BY end_utc_ms, start_utc_ms`
+  );
+  let deleteSessions: StatementSync | undefined;
+  let insertSession: StatementSync | undefined;
+  for (const [wakeDateIso, incoming] of byWakeDate) {
+    const existing: NormalizedSleepSession[] = [];
+    for (const row of selectSessions.iterate(wakeDateIso)) {
+      const session = row as SleepRow;
+      existing.push({ ...session, stages: parseJsonArray<NormalizedSleepStage>(session.stages_json) });
+    }
+    const merged = mergeSleepSessionList(existing, incoming);
+    // The merge retains the existing object on ties, including a retried upload.
+    if (merged.length === existing.length && merged.every((session, i) => session === existing[i])) continue;
+
+    if (existing.length) {
+      deleteSessions ??= db.prepare("DELETE FROM sleep_sessions WHERE wake_date_iso = ?");
+      deleteSessions.run(wakeDateIso);
+    }
+    insertSession ??= db.prepare(
+      `INSERT INTO sleep_sessions
+        (wake_date_iso, start_utc_ms, end_utc_ms, duration_min, deep_min, light_min, rem_min, awake_min, score, source, stages_json, updated_utc_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const session of merged) {
+      insertSession.run(
+        session.wake_date_iso,
+        session.start_utc_ms,
+        session.end_utc_ms,
+        session.duration_min,
+        session.deep_min,
+        session.light_min,
+        session.rem_min,
+        session.awake_min,
+        session.score,
+        session.source,
+        JSON.stringify(session.stages),
+        nowMs
+      );
+    }
+  }
+}
+
+export function ingestHealthPayload(
+  db: DatabaseSync,
   rawBody: unknown,
   tz: string = DEFAULT_TIMEZONE,
   nowMs: number = Date.now()
-): Promise<{ date: string; updated_dates: string[] }> {
+): { date: string; updated_dates: string[] } {
   if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
     throw new Error("Request body must be a JSON object");
   }
@@ -315,93 +363,10 @@ export async function ingestHealthPayload(
     }
   }
 
-  for (const [wakeDateIso, incomingSessions] of sleepByWakeDate) {
-    const existingRows = await db
-      .prepare(
-        `SELECT wake_date_iso, start_utc_ms, end_utc_ms, duration_min, deep_min, light_min, rem_min, awake_min, score, source, stages_json
-         FROM sleep_sessions WHERE wake_date_iso = ?1`
-      )
-      .bind(wakeDateIso)
-      .all<{
-        wake_date_iso: string;
-        start_utc_ms: number;
-        end_utc_ms: number;
-        duration_min: number;
-        deep_min: number;
-        light_min: number;
-        rem_min: number;
-        awake_min: number;
-        score: number;
-        source: string;
-        stages_json: string;
-      }>();
-
-    const existingSessions: NormalizedSleepSession[] = (existingRows.results ?? []).map((r) => ({
-      wake_date_iso: r.wake_date_iso,
-      start_utc_ms: r.start_utc_ms,
-      end_utc_ms: r.end_utc_ms,
-      duration_min: r.duration_min,
-      deep_min: r.deep_min,
-      light_min: r.light_min,
-      rem_min: r.rem_min,
-      awake_min: r.awake_min,
-      score: r.score,
-      source: r.source,
-      stages: parseJsonArray(r.stages_json) as unknown as NormalizedSleepStage[],
-    }));
-
-    const merged = mergeSleepSessionList(existingSessions, incomingSessions);
-    const serializeSleep = (list: NormalizedSleepSession[]) =>
-      JSON.stringify(
-        list.map((s) => [
-          s.start_utc_ms,
-          s.end_utc_ms,
-          s.duration_min,
-          s.deep_min,
-          s.light_min,
-          s.rem_min,
-          s.awake_min,
-          s.score,
-        ])
-      );
-    if (serializeSleep(existingSessions) === serializeSleep(merged)) {
-      continue;
-    }
-    const statements: D1PreparedStatement[] = [
-      db.prepare("DELETE FROM sleep_sessions WHERE wake_date_iso = ?1").bind(wakeDateIso),
-    ];
-    for (const sess of merged) {
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO sleep_sessions
-              (wake_date_iso, start_utc_ms, end_utc_ms, duration_min, deep_min, light_min, rem_min, awake_min, score, source, stages_json, updated_utc_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`
-          )
-          .bind(
-            sess.wake_date_iso,
-            sess.start_utc_ms,
-            sess.end_utc_ms,
-            sess.duration_min,
-            sess.deep_min,
-            sess.light_min,
-            sess.rem_min,
-            sess.awake_min,
-            sess.score,
-            sess.source,
-            JSON.stringify(sess.stages),
-            nowMs
-          )
-      );
-    }
-    await db.batch(statements);
-  }
+  if (sleepByWakeDate.size) writeSleepSessions(db, sleepByWakeDate, nowMs);
 
   // 2. Load or initialize health_daily row for body.date
-  const existingDaily = await db
-    .prepare("SELECT * FROM health_daily WHERE date_iso = ?1")
-    .bind(dateIso)
-    .first<HealthDailyRow>();
+  const existingDaily = db.prepare("SELECT * FROM health_daily WHERE date_iso = ?").get(dateIso) as HealthDailyRow | undefined;
 
   let steps = existingDaily?.steps ?? 0;
   const hourlySteps = parseJsonRecord(existingDaily?.hourly_steps_json ?? "{}");
@@ -474,7 +439,7 @@ export async function ingestHealthPayload(
     // the old average again on retries or when late readings arrive.
     const snapshot = body.hr_bucket_snapshot === true;
     const pendingBuckets = new Map<string, HeartRateBucketRecord>();
-    const existingCache = new Map<string, HeartRateBucketRecord | null>();
+    let selectBucket: StatementSync | undefined;
 
     for (const rawEntry of entries) {
       if (!rawEntry || typeof rawEntry !== "object") continue;
@@ -495,17 +460,11 @@ export async function ingestHealthPayload(
 
       let currentBucket = pendingBuckets.get(mapKey);
       if (!currentBucket && !snapshot) {
-        if (!existingCache.has(mapKey)) {
-          const row = await db
-            .prepare(
-              `SELECT date_iso, bucket_utc_ms, latest_ts_utc_ms, latest_bpm, avg_bpm, min_bpm, max_bpm, sample_count
-               FROM health_hr_buckets WHERE date_iso = ?1 AND bucket_utc_ms = ?2`
-            )
-            .bind(sampleDateIso, bucketMs)
-            .first<HeartRateBucketRecord>();
-          existingCache.set(mapKey, row ?? null);
-        }
-        currentBucket = existingCache.get(mapKey) ?? undefined;
+        selectBucket ??= db.prepare(
+          `SELECT date_iso, bucket_utc_ms, latest_ts_utc_ms, latest_bpm, avg_bpm, min_bpm, max_bpm, sample_count
+           FROM health_hr_buckets WHERE date_iso = ? AND bucket_utc_ms = ?`
+        );
+        currentBucket = selectBucket.get(sampleDateIso, bucketMs) as HeartRateBucketRecord | undefined;
       }
 
       const updated = mergeHeartRateSampleIntoBucket(currentBucket ?? null, sampleDateIso, tsMs, bpm);
@@ -513,45 +472,38 @@ export async function ingestHealthPayload(
     }
 
     if (pendingBuckets.size > 0) {
-      const hrStatements: D1PreparedStatement[] = [];
+      const upsertBucket = db.prepare(
+        `INSERT INTO health_hr_buckets
+          (date_iso, bucket_utc_ms, latest_ts_utc_ms, latest_bpm, avg_bpm, min_bpm, max_bpm, sample_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(date_iso, bucket_utc_ms) DO UPDATE SET
+           latest_ts_utc_ms = excluded.latest_ts_utc_ms,
+           latest_bpm = excluded.latest_bpm,
+           avg_bpm = excluded.avg_bpm,
+           min_bpm = excluded.min_bpm,
+           max_bpm = excluded.max_bpm,
+           sample_count = excluded.sample_count
+         WHERE excluded.latest_ts_utc_ms > health_hr_buckets.latest_ts_utc_ms
+            OR (excluded.latest_ts_utc_ms = health_hr_buckets.latest_ts_utc_ms AND (
+                excluded.sample_count > health_hr_buckets.sample_count
+                OR (? = 1 AND excluded.sample_count = health_hr_buckets.sample_count AND (
+                    excluded.latest_bpm != health_hr_buckets.latest_bpm
+                    OR excluded.avg_bpm != health_hr_buckets.avg_bpm
+                    OR excluded.min_bpm != health_hr_buckets.min_bpm
+                    OR excluded.max_bpm != health_hr_buckets.max_bpm))))`
+      );
       for (const b of pendingBuckets.values()) {
-        hrStatements.push(
-          db
-            .prepare(
-              `INSERT INTO health_hr_buckets
-                (date_iso, bucket_utc_ms, latest_ts_utc_ms, latest_bpm, avg_bpm, min_bpm, max_bpm, sample_count)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-               ON CONFLICT(date_iso, bucket_utc_ms) DO UPDATE SET
-                 latest_ts_utc_ms = excluded.latest_ts_utc_ms,
-                 latest_bpm = excluded.latest_bpm,
-                 avg_bpm = excluded.avg_bpm,
-                 min_bpm = excluded.min_bpm,
-                 max_bpm = excluded.max_bpm,
-                 sample_count = excluded.sample_count
-               WHERE excluded.latest_ts_utc_ms > health_hr_buckets.latest_ts_utc_ms
-                  OR (excluded.latest_ts_utc_ms = health_hr_buckets.latest_ts_utc_ms AND (
-                      excluded.sample_count > health_hr_buckets.sample_count
-                      OR (?9 = 1 AND excluded.sample_count = health_hr_buckets.sample_count AND (
-                          excluded.latest_bpm != health_hr_buckets.latest_bpm
-                          OR excluded.avg_bpm != health_hr_buckets.avg_bpm
-                          OR excluded.min_bpm != health_hr_buckets.min_bpm
-                          OR excluded.max_bpm != health_hr_buckets.max_bpm))))`
-            )
-            .bind(
-              b.date_iso,
-              b.bucket_utc_ms,
-              b.latest_ts_utc_ms,
-              b.latest_bpm,
-              b.avg_bpm,
-              b.min_bpm,
-              b.max_bpm,
-              b.sample_count,
-              snapshot ? 1 : 0
-            )
+        upsertBucket.run(
+          b.date_iso,
+          b.bucket_utc_ms,
+          b.latest_ts_utc_ms,
+          b.latest_bpm,
+          b.avg_bpm,
+          b.min_bpm,
+          b.max_bpm,
+          b.sample_count,
+          snapshot ? 1 : 0
         );
-      }
-      for (let i = 0; i < hrStatements.length; i += 40) {
-        await db.batch(hrStatements.slice(i, i + 40));
       }
     }
   }
@@ -673,126 +625,102 @@ export async function ingestHealthPayload(
     existingDaily.workouts_json !== nextWorkoutsJson;
 
   if (dailyChanged) {
-    await db
-      .prepare(
-        `INSERT INTO health_daily
-          (date_iso, steps, hourly_steps_json, active_calories, total_calories, distance_m, resting_hr, spo2_latest, spo2_utc_ms, stress_latest, band_battery_pct, band_updated_utc_ms, workouts_json, updated_utc_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-         ON CONFLICT(date_iso) DO UPDATE SET
-           steps = excluded.steps,
-           hourly_steps_json = excluded.hourly_steps_json,
-           active_calories = excluded.active_calories,
-           total_calories = excluded.total_calories,
-           distance_m = excluded.distance_m,
-           resting_hr = excluded.resting_hr,
-           spo2_latest = excluded.spo2_latest,
-           spo2_utc_ms = excluded.spo2_utc_ms,
-           stress_latest = excluded.stress_latest,
-           band_battery_pct = excluded.band_battery_pct,
-           band_updated_utc_ms = excluded.band_updated_utc_ms,
-           workouts_json = excluded.workouts_json,
-           updated_utc_ms = excluded.updated_utc_ms`
-      )
-      .bind(
-        dateIso,
-        steps,
-        nextHourlyJson,
-        activeCalories,
-        totalCalories,
-        distanceM,
-        restingHr,
-        spo2Latest,
-        spo2UtcMs,
-        stressLatest,
-        bandBatteryPct,
-        bandUpdatedUtcMs,
-        nextWorkoutsJson,
-        nowMs
-      )
-      .run();
+    db.prepare(
+      `INSERT INTO health_daily
+        (date_iso, steps, hourly_steps_json, active_calories, total_calories, distance_m, resting_hr,
+         spo2_latest, spo2_utc_ms, stress_latest, band_battery_pct, band_updated_utc_ms, workouts_json, updated_utc_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(date_iso) DO UPDATE SET
+         steps = excluded.steps,
+         hourly_steps_json = excluded.hourly_steps_json,
+         active_calories = excluded.active_calories,
+         total_calories = excluded.total_calories,
+         distance_m = excluded.distance_m,
+         resting_hr = excluded.resting_hr,
+         spo2_latest = excluded.spo2_latest,
+         spo2_utc_ms = excluded.spo2_utc_ms,
+         stress_latest = excluded.stress_latest,
+         band_battery_pct = excluded.band_battery_pct,
+         band_updated_utc_ms = excluded.band_updated_utc_ms,
+         workouts_json = excluded.workouts_json,
+         updated_utc_ms = excluded.updated_utc_ms`
+    ).run(
+      dateIso,
+      steps,
+      nextHourlyJson,
+      activeCalories,
+      totalCalories,
+      distanceM,
+      restingHr,
+      spo2Latest,
+      spo2UtcMs,
+      stressLatest,
+      bandBatteryPct,
+      bandUpdatedUtcMs,
+      nextWorkoutsJson,
+      nowMs
+    );
   }
 
   return { date: dateIso, updated_dates: [...touchedDates] };
 }
 
-export async function readHealthCompat(
-  db: D1Database,
+export function readHealthCompat(
+  db: DatabaseSync,
   days: number,
   type: string,
   tz: string = DEFAULT_TIMEZONE
-): Promise<Array<Record<string, unknown>>> {
+): Array<Record<string, unknown>> {
   const clampedDays = Math.min(62, Math.max(1, days || 7));
-  const now = new Date();
-  const dateList: string[] = [];
-  for (let i = 0; i < clampedDays; i += 1) {
-    const dt = new Date(now.getTime() - i * 86_400_000);
-    dateList.push(formatLocalDate(dt, tz));
-  }
-
+  const now = Date.now();
+  // Some dates have only heart-rate or sleep data. Keep those dates for all filters.
+  const selectDaily = db.prepare(
+    `SELECT steps, resting_hr FROM (SELECT ? AS date_iso) AS day
+     LEFT JOIN health_daily AS daily ON daily.date_iso = day.date_iso
+     WHERE daily.date_iso IS NOT NULL
+        OR EXISTS (SELECT 1 FROM health_hr_buckets WHERE date_iso = day.date_iso)
+        OR EXISTS (SELECT 1 FROM sleep_sessions WHERE wake_date_iso = day.date_iso)`
+  );
+  const selectHeart = type === "all" || type === "heart_rate" ? db.prepare(
+    `SELECT latest_ts_utc_ms, latest_bpm, avg_bpm, min_bpm, max_bpm
+     FROM health_hr_buckets WHERE date_iso = ? ORDER BY bucket_utc_ms ASC`
+  ) : null;
+  const selectSleep = type === "all" || type === "sleep" ? db.prepare(
+    `SELECT start_utc_ms, end_utc_ms, duration_min, deep_min, light_min, rem_min, awake_min, score, source
+     FROM sleep_sessions WHERE wake_date_iso = ? ORDER BY end_utc_ms ASC`
+  ) : null;
   const results: Array<Record<string, unknown>> = [];
-  for (const dateIso of dateList) {
-    const daily = await db
-      .prepare("SELECT * FROM health_daily WHERE date_iso = ?1")
-      .bind(dateIso)
-      .first<HealthDailyRow>();
-    const hrRows = await db
-      .prepare(
-        "SELECT bucket_utc_ms, latest_ts_utc_ms, latest_bpm, avg_bpm, min_bpm, max_bpm FROM health_hr_buckets WHERE date_iso = ?1 ORDER BY bucket_utc_ms ASC"
-      )
-      .bind(dateIso)
-      .all<{
-        bucket_utc_ms: number;
-        latest_ts_utc_ms: number;
-        latest_bpm: number;
-        avg_bpm: number;
-        min_bpm: number;
-        max_bpm: number;
-      }>();
-    const sleepRows = await db
-      .prepare(
-        "SELECT start_utc_ms, end_utc_ms, duration_min, deep_min, light_min, rem_min, awake_min, score, source FROM sleep_sessions WHERE wake_date_iso = ?1 ORDER BY end_utc_ms ASC"
-      )
-      .bind(dateIso)
-      .all<{
-        start_utc_ms: number;
-        end_utc_ms: number;
-        duration_min: number;
-        deep_min: number;
-        light_min: number;
-        rem_min: number;
-        awake_min: number;
-        score: number;
-        source: string;
-      }>();
-
-    if (!daily && (hrRows.results?.length ?? 0) === 0 && (sleepRows.results?.length ?? 0) === 0) {
-      continue;
-    }
-
+  for (let i = 0; i < clampedDays; i += 1) {
+    const dateIso = formatLocalDate(new Date(now - i * 86_400_000), tz);
+    const daily = selectDaily.get(dateIso);
+    if (!daily) continue;
     const record: Record<string, unknown> = { date: dateIso };
     if (type === "all" || type === "steps") {
-      record.steps = { total: daily?.steps ?? 0 };
+      record.steps = { total: daily.steps ?? 0 };
     }
-    if (type === "all" || type === "heart_rate") {
-      const samples = (hrRows.results ?? []).map((r) => ({
-        ts: new Date(r.latest_ts_utc_ms).toISOString(),
-        bpm: r.latest_bpm,
-        avg_bpm: r.avg_bpm,
-        min_bpm: r.min_bpm,
-        max_bpm: r.max_bpm,
-      }));
-      const avg =
-        samples.length > 0
-          ? Math.round(samples.reduce((s, x) => s + x.bpm, 0) / samples.length)
-          : undefined;
+    if (selectHeart) {
+      type Sample = Omit<HeartRateBucketRecord, "date_iso" | "bucket_utc_ms" | "sample_count">;
+      const samples = [];
+      let sum = 0;
+      for (const row of selectHeart.iterate(dateIso)) {
+        const r = row as Sample;
+        sum += r.latest_bpm;
+        samples.push({
+          ts: new Date(r.latest_ts_utc_ms).toISOString(),
+          bpm: r.latest_bpm,
+          avg_bpm: r.avg_bpm,
+          min_bpm: r.min_bpm,
+          max_bpm: r.max_bpm,
+        });
+      }
       record.heart_rate = {
         samples,
-        ...(avg !== undefined ? { avg } : {}),
-        ...(daily?.resting_hr != null ? { resting: daily.resting_hr } : {}),
+        ...(samples.length ? { avg: Math.round(sum / samples.length) } : {}),
+        ...(daily.resting_hr != null ? { resting: daily.resting_hr } : {}),
       };
     }
-    if (type === "all" || type === "sleep") {
-      const sessions = sleepRows.results ?? [];
+    if (selectSleep) {
+      const sessions = selectSleep.all(dateIso) as Omit<SleepRow, "wake_date_iso" | "stages_json">[];
       if (sessions.length > 0) {
         record.sleep_sessions = sessions;
         record.sleep = {

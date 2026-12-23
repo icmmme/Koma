@@ -1,4 +1,5 @@
 import { isIPv6 } from "node:net";
+import { appendActiveSpan, appDisplayName, isActivityDevice } from "../shared/activity.mjs";
 
 const MIN = 60000;
 const DAY = 1440 * MIN;
@@ -45,9 +46,9 @@ function collect(days, from, to, {deviceId, keepPrivateTime = false}) {
     const start = Math.max(from, s.start_utc_ms), end = Math.min(to, s.end_utc_ms);
     if (end <= start) return;
     if (lane) {
-      if (lane.platform === "band" || s.platform === "band") return;
+      if (!isActivityDevice(lane) || !isActivityDevice(s)) return;
       rows.push({kind:"app", device_id, start, end,
-        app_name:s.is_blacklisted ? "" : s.app_name || "", is_idle:Boolean(s.is_idle)});
+        app_name:s.is_blacklisted ? "" : appDisplayName(s.app_name || ""), is_idle:Boolean(s.is_idle)});
     } else {
       const domain = hostname(s.domain);
       if (domain && !s.is_idle) rows.push({kind:"site", device_id, start, end, domain,
@@ -119,11 +120,7 @@ function summarize(rows, now, window_min = 30) {
 // Union overlapping intervals first. Short breaks join sessions but do not add active time.
 function activeMinutes(active, now, midnight) {
   const spans = [];
-  for (const {start,end} of active) {
-    const last = spans.at(-1);
-    if (last && last.end >= start) last.end = Math.max(last.end,end);
-    else spans.push({start,end});
-  }
+  for (const {start,end} of active) appendActiveSpan(spans,start,end);
   const nightStart = midnight + (now-midnight < 300*MIN ? -30 : 1410)*MIN;
   const late = spans.reduce((sum,{start,end}) => sum + Math.max(0,end-Math.max(start,nightStart)),0);
   let continuous = 0, cursor = now;
@@ -135,7 +132,7 @@ function activeMinutes(active, now, midnight) {
   return {continuous_active_min:rounded(continuous), late_night_active_min:rounded(late)};
 }
 
-export function buildPresenceSnapshot({nowMs, overview = {}, todayDay = {}, yesterdayDay, diagnostics = {}}) {
+export function buildPresenceSnapshot({nowMs, todayDay = {}, yesterdayDay, diagnostics = {}}) {
   const midnight = Math.floor((nowMs + OFFSET) / DAY) * DAY - OFFSET;
   const hour = (nowMs - midnight) / (60*MIN);
   const age = ms => ms > 0 ? Math.max(0, (nowMs-ms)/MIN) : Infinity;
@@ -147,17 +144,17 @@ export function buildPresenceSnapshot({nowMs, overview = {}, todayDay = {}, yest
   }
 
   const byId = new Map();
-  for (const list of [diagnostics.devices, todayDay.devices, overview.devices]) {
+  for (const list of [diagnostics.devices, todayDay.devices]) {
     for (const d of list ?? []) {
       const prev = byId.get(d.device_id);
       byId.set(d.device_id, {...prev,...d, last_seen_utc_ms:Math.max(prev?.last_seen_utc_ms || 0,d.last_seen_utc_ms || 0)});
     }
   }
   const all = [...byId.values()];
-  const screens = all.filter(d => d.platform !== "band");
+  const screens = all.filter(isActivityDevice);
   // Private segments contribute anonymous time only, never names or timeline entries.
   const rows = collect([yesterdayDay,todayDay], midnight-DAY, nowMs, {keepPrivateTime:true})
-    .filter(r => byId.get(r.device_id)?.platform !== "band");
+    .filter(r => isActivityDevice(byId.get(r.device_id) ?? r));
   const active = rows.filter(r => r.kind === "app" && !r.is_idle);
   const lastActive = new Map();
   for (const d of screens) {
@@ -168,7 +165,7 @@ export function buildPresenceSnapshot({nowMs, overview = {}, todayDay = {}, yest
   if (!screens.length) warnings.push("devices_missing");
   for (const r of active) lastActive.set(r.device_id, Math.max(lastActive.get(r.device_id) || 0,r.end));
   const latest = Math.max(0,...lastActive.values());
-  const health = {...overview.health,...todayDay.health};
+  const health = todayDay.health ?? {};
   const hr = health.hr_latest != null || health.hr_latest_utc_ms ? health : yesterdayDay?.health ?? health;
   const hrTime = hr.hr_latest_utc_ms ?? diagnostics.health?.latest_hr_ms;
   warn("hr", hrTime, 60);
@@ -198,7 +195,7 @@ export function buildPresenceSnapshot({nowMs, overview = {}, todayDay = {}, yest
     devices:all.map(d => ({
       device_id:d.device_id, name:d.name ?? "", platform:d.platform ?? "",
       online:Boolean(d.online), is_idle:Boolean(d.is_idle), last_active_age_min:ageMin(lastActive.get(d.device_id)),
-      current_app:d.current_app || "", battery_pct:d.battery_pct ?? null, is_charging:Boolean(d.is_charging)
+      current_app:appDisplayName(d.current_app || ""), battery_pct:d.battery_pct ?? null, is_charging:Boolean(d.is_charging)
     })),
     recent_activity_30m:summarize(rows,nowMs),
     ...activeMinutes(active,nowMs,midnight),
