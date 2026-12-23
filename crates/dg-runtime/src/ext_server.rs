@@ -21,9 +21,6 @@ struct BrowserEventPayload {
     #[serde(default)]
     sync_site: bool,
     event_type: Option<String>,
-    tab_id: Option<i64>,
-    window_id: Option<i64>,
-    reported_at_utc_ms: Option<i64>,
     browser: Option<String>,
 }
 
@@ -191,9 +188,6 @@ async fn handle_conn(
             "source": "browser_ext",
             "sync_site": payload.sync_site,
             "event_type": payload.event_type,
-            "tab_id": payload.tab_id,
-            "window_id": payload.window_id,
-            "reported_at_utc_ms": payload.reported_at_utc_ms,
         });
         SystemSignal::ForegroundChanged {
             utc_ms,
@@ -287,22 +281,39 @@ mod tests {
         .await;
         assert!(r403.starts_with("HTTP/1.1 403"));
 
-        // 3. Valid normal tab -> 200 & signal received
+        // 3. Accept older extensions without persisting their IDs or timestamp.
+        let body = serde_json::json!({
+            "url": "https://docs.rs/rusqlite", "title": "rusqlite - Rust",
+            "incognito": false, "event_type": "navigation",
+            "tab_id": 1, "window_id": 2, "reported_at_utc_ms": 900,
+        })
+        .to_string();
         let r200 = send_raw_http(
             addr,
-            "POST /v1/browser/event HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret_tok_123\r\nOrigin: chrome-extension://abc\r\n\r\n{\"url\":\"https://docs.rs/rusqlite\",\"title\":\"rusqlite - Rust\",\"incognito\":false}",
+            &format!(
+                "POST /v1/browser/event HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret_tok_123\r\nOrigin: chrome-extension://abc\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
         )
         .await;
         assert!(r200.starts_with("HTTP/1.1 200"));
         let sig = rx.recv().await.unwrap();
         match sig {
             SystemSignal::ForegroundChanged {
+                utc_ms,
                 title,
                 metadata_json,
                 ..
             } => {
+                assert_eq!(utc_ms, UtcMs::new(1000));
                 assert_eq!(title.expose(), "rusqlite - Rust");
-                assert!(metadata_json.unwrap().expose().contains("docs.rs/rusqlite"));
+                let meta: serde_json::Value =
+                    serde_json::from_str(metadata_json.unwrap().expose()).unwrap();
+                assert_eq!(meta["url"], "https://docs.rs/rusqlite");
+                assert_eq!(meta["event_type"], "navigation");
+                for key in ["tab_id", "window_id", "reported_at_utc_ms"] {
+                    assert!(meta.get(key).is_none());
+                }
             }
             _ => panic!("expected ForegroundChanged"),
         }

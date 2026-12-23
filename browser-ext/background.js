@@ -17,10 +17,7 @@ async function reportActiveTab(eventType = "foreground_check", tabId, windowId) 
     const payload = {
       browser,
       incognito: Boolean(tab.incognito),
-      tab_id: tab.id,
-      window_id: tab.windowId,
       event_type: eventType,
-      reported_at_utc_ms: Date.now(),
     };
     if (!tab.incognito) {
       if (!/^https?:\/\//i.test(tab.url || "")) {
