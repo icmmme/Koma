@@ -19,7 +19,7 @@
 
 13:08:13 可视为观测到 12:40 心率样本的最晚时刻，13:09:33 则是已确认 Worker 仍不可见该样本的时刻，二者至少相隔 80 秒。Worker 在 13:09:33 至 13:10:22 之间变为可读，桥接结束位于区间内。这组数据未观测到华为云的首次可见时刻。12:16 的 71 分钟是读取时距样本的年龄，不能直接归因给手机上云。版本数值呈毫秒时间外观，也不能替代上传时间、首次可见时间或 D1 事务提交时间。
 
-[读请求与接口参数](API_FRESHNESS_REPORT.md) · [桥接实现](../../scripts/huawei_health_bridge.py#L189) · [Worker 读取实现](../../cloud/src/query.ts#L257)
+[读请求与接口参数](API_FRESHNESS_REPORT.md) · [桥接实现](../../scripts/huawei_health_bridge.py#L189) · [当前 Collector 读取实现](../../server/domain/query.ts)
 
 ## 真机对照
 

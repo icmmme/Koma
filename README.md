@@ -55,16 +55,20 @@ Koma 在 Windows 后台记录应用使用情况。打开时间线，点选一个
 
 - **Windows 本机**　记录默认保存在 `%LOCALAPPDATA%\DriftGuard\driftguard.db`。目录沿用项目早期名称。临时需要隐藏内容时，可在托盘菜单选择「仅计时 15 分钟」。
 - **跨设备同步**　连接自建 Koma Collector。在「数据保存 → 云端同步 → 配置」中填写服务地址、设备名称和上报密钥，启用并保存。默认服务地址为 `https://koma.3652424.xyz:8443`。使用 [Android 伴侣](android/) 时，连接同一服务并为手机分配独立的设备 ID。定位可选。
+- **离线与切换服务**　Windows 首次配置从当天开始同步，断网后会跨天补传。切换服务地址或设备 ID 时请重新填写密钥，新目标只接收切换后的记录。远程服务使用 HTTPS，HTTP 仅限本机回环地址。Windows 的「数据保存」会显示最近采样和写入时间，Android 会分别显示当前目标和其他目标的待传批次。
 - **手环记录**　[华为健康桥接脚本](scripts/huawei_health_bridge.py) 从已配置的健康数据源读取记录并上传到 Collector。数据可见时间取决于上游同步进度。
 - **公开视图**　公开接口默认要求鉴权。显式开启匿名访问后，知道地址的人可读取设备状态、应用活动和健康摘要。公开视图隐藏窗口标题和位置记录。分享服务地址前，请确认这些信息适合公开。
+- **保留和恢复**　Windows 的保留天数只作用于本机。Collector 默认长期保存同步记录，包含已允许上传的标题、位置和网站时段。自建服务的维护者可[预览并清理重复保存的事件、备份和恢复数据库](server/README.md#数据保留)。
 
 ## 参与开发
 
-前端可以用示例数据独立运行。在仓库根目录执行以下命令，然后打开 [本地预览](http://localhost:1420/)。
+开发 Web 版时，先在本机启动 [Collector](server/README.md)，监听 `127.0.0.1:4823`。从仓库根目录执行以下命令后，打开 [Web 开发页](http://127.0.0.1:1421/) 并使用本机服务的只读密钥登录。
 
 ```powershell
 pnpm.cmd --dir web install --frozen-lockfile
-pnpm.cmd --dir web run dev
+pnpm.cmd --dir web run dev:web
 ```
+
+调试 Windows 客户端时，运行 `pnpm.cmd --dir web run dev`，再在另一个终端执行 `cargo run -p driftguard-desktop`。端口 1420 上的页面依赖 Tauri 提供本机数据。
 
 [开发与维护指南](docs/README.md) 收录了 Windows 构建、项目结构、接口说明和发布检查。每版具体变更见 [GitHub Releases](https://github.com/icmmme/Koma/releases)。

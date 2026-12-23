@@ -8,7 +8,7 @@
 | --- | --- |
 | 导航、日期与设备筛选 | [App.tsx](../web/src/App.tsx) 和 [JournalView.tsx](../web/src/journal/JournalView.tsx) |
 | 应用排行、分时记录和身体状态 | [界面与数据来源](Koma-主界面设计交接.md) 和 [统计函数](../web/src/journal/model.ts) |
-| 桌面命令、托盘和更新 | [Rust 命令注册](../src-tauri/src/lib.rs)、[前端调用](../web/src/api/tauri.ts) 和 [Tauri 配置](../src-tauri/tauri.conf.json) |
+| 桌面命令、托盘和更新 | [Rust 命令注册](../src-tauri/src/main.rs)、[前端调用](../web/src/api/tauri.ts) 和 [Tauri 配置](../src-tauri/tauri.conf.json) |
 | Windows 采集和本机存储 | [窗口采集](../crates/dg-win/)、[运行时](../crates/dg-runtime/)、[业务逻辑](../crates/dg-core/)、[SQLite](../crates/dg-storage/) 和 [本机迁移](../migrations/) |
 | 跨设备服务 | [Worker 路由](../cloud/src/index.ts)、[读取与脱敏](../cloud/src/query.ts)、[写入](../cloud/src/ingest.ts) 和 [D1 迁移](../cloud/migrations/) |
 | 手机与手环 | [Android 伴侣](../android/)、[华为健康桥接](../scripts/huawei_health_bridge.py) 和 [健康数据处理](../cloud/src/health.ts) |
@@ -28,7 +28,11 @@ cargo build -p driftguard-desktop --features custom-protocol
 .\target\debug\driftguard-desktop.exe
 ```
 
-单独调试界面可运行 `pnpm.cmd --dir web run dev`。在没有保存过服务地址、未设置 `VITE_CLOUD_API_URL` 的浏览器中打开 [首页](http://localhost:1420/) 或 [时间线](http://localhost:1420/?view=monitor)。页面右上角应显示「示例数据」。检查桌面托盘、本机数据和更新入口时，使用 Windows 客户端。
+调试本机日视图时运行 `pnpm.cmd --dir web run dev`，再从另一个终端运行 `cargo run -p driftguard-desktop`。本机记录需要 Tauri IPC。调试托管页面时使用 `pnpm.cmd --dir web run dev:web`，连接本地 Collector 并用只读密钥登录。
+
+如果电脑只安装了 MinGW-w64，可用 `rustup override set stable-x86_64-pc-windows-gnu` 为本仓库选择已安装的 GNU 工具链，避免误用 Git 的 `link.exe`。运行 `rustup override unset` 可恢复默认工具链。发布构建仍使用 MSVC。
+
+`dg-cli` 保留 `run`、`summary`、`replay` 和 `export-redacted`。`summary` 读取已保存的活动片段，`replay` 按所选规则从仍保留的原始事件重新计算日汇总。清理过原始事件的日期可能无法完整回放。计划管理、AI 分析和外发审计命令已移除。
 
 ### 按改动范围检查
 
@@ -38,12 +42,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-涉及 Worker 时，在本地执行以下检查。
+`server` 使用 Node.js 24、npm 和 Python 3。安装锁定依赖后，`npm test` 包含类型检查、单文件打包、日视图统计、MCP、HTTP 接口、备份和恢复测试。
 
 ```powershell
-pnpm.cmd --dir cloud install --frozen-lockfile
-pnpm.cmd --dir cloud run typecheck
-pnpm.cmd --dir cloud test
+npm.cmd --prefix server ci
+npm.cmd --prefix server test
 ```
 
 ## 文档怎么跟着版本走
@@ -54,6 +57,10 @@ pnpm.cmd --dir cloud test
 | 账号、数据上传或可见范围改变 | 对照公开与私密接口的返回字段，更新 README 的「多设备与隐私」。 |
 | 新增或移除桌面命令 | 对照 `tauri::generate_handler!` 和前端调用，更新 [IPC 表](DriftGuard-前端设计与IPC契约.md) 的命令、参数和返回值。 |
 | 安装或更新路径变化 | 同时检查 README、[发布模板](../.github/workflows/release.yml) 和安装版中的实际按钮。 |
+
+### 更新自建服务
+
+先按照 [升级和恢复步骤](../server/README.md#升级和恢复) 保存独立快照、验证恢复并更新 Collector。确认现有客户端仍能读取旧接口，再部署 `web/dist-web` 和新版客户端。日常备份轮转不应覆盖升级快照。
 
 ### 发布 Windows 版本
 

@@ -8,7 +8,7 @@ VPS 桥接每轮重跑两天的导出，完成后再休眠约 30 分钟。桥接
 
 Worker 已按五分钟桶合并心率，桶仅在最新时间或样本数增长时更新。日汇总跳过相同值，步数使用累积最大值。睡眠变化后按唤醒日重写该天的合并结果。单样本更正、删除引起的计数下降、桶内最早样本变化，以及包含同分数同总时长的睡眠阶段修订，需要更强的投影更新语义。
 
-[现有桥接](../../scripts/huawei_health_bridge.py#L351) · [Worker 健康写入](../../cloud/src/health.ts#L314) · [真实接口对照](API_FRESHNESS_REPORT.md)
+[现有桥接](../../scripts/huawei_health_bridge.py#L351) · [当前 Collector 健康写入](../../server/domain/health.ts) · [真实接口对照](API_FRESHNESS_REPORT.md)
 
 ### 真实游标可行性
 
