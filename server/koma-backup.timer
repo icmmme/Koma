@@ -2,8 +2,7 @@
 Description=Hourly Koma SQLite backup
 
 [Timer]
-OnBootSec=10min
-OnUnitActiveSec=1h
+OnCalendar=hourly
 Persistent=true
 
 [Install]
