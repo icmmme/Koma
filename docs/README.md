@@ -7,12 +7,14 @@
 | 要改什么 | 先看这里 |
 | --- | --- |
 | 导航、日期与设备筛选 | [App.tsx](../web/src/App.tsx) 和 [JournalView.tsx](../web/src/journal/JournalView.tsx) |
+| Web 优先主入口与浏览器访问 | [hosted.tsx](../web/src/hosted.tsx) 和 [BrowserVisits.tsx](../web/src/journal/BrowserVisits.tsx) |
 | 应用排行、分时记录和身体状态 | [界面与数据来源](Koma-主界面设计交接.md) 和 [统计函数](../web/src/journal/model.ts) |
 | 桌面命令、托盘和更新 | [Rust 命令注册](../src-tauri/src/main.rs)、[前端调用](../web/src/api/tauri.ts) 和 [Tauri 配置](../src-tauri/tauri.conf.json) |
 | Windows 采集和本机存储 | [窗口采集](../crates/dg-win/)、[运行时](../crates/dg-runtime/)、[业务逻辑](../crates/dg-core/)、[SQLite](../crates/dg-storage/) 和 [本机迁移](../migrations/) |
-| 跨设备服务 | [Worker 路由](../cloud/src/index.ts)、[读取与脱敏](../cloud/src/query.ts)、[写入](../cloud/src/ingest.ts) 和 [D1 迁移](../cloud/migrations/) |
-| 手机与手环 | [Android 伴侣](../android/)、[华为健康桥接](../scripts/huawei_health_bridge.py) 和 [健康数据处理](../cloud/src/health.ts) |
-| 命令行与浏览器上下文 | [dg-cli](../crates/dg-cli/) 和 [浏览器扩展安装](../browser-ext/README.md) |
+| 浏览器同步状态机 | [browser_sync.rs](../src-tauri/src/browser_sync.rs) |
+| 自建后端与 MCP | [Collector](../server/collector.mjs)、[日视图和写入](../server/domain/)、[SQLite](../server/database.mjs)、[迁移](../server/migrations/)、[MCP 工具](../server/mcp-tools.mjs) 和 [部署与恢复](../server/README.md) |
+| 手机与手环 | [Android 伴侣说明](../android/README.md)、[华为健康调研](huawei-health/)、[华为健康桥接](../scripts/huawei_health_bridge.py) 和 [健康数据处理](../server/domain/health.ts) |
+| 命令行与浏览器上下文 | [dg-cli](../crates/dg-cli/) 和 [浏览器扩展说明](../browser-ext/README.md) |
 
 ## 在 Windows 上验证
 
@@ -23,6 +25,7 @@
 ```powershell
 pnpm.cmd --dir web install --frozen-lockfile
 pnpm.cmd --dir web run build
+pnpm.cmd --dir web run build:web
 pnpm.cmd --dir web test
 cargo build -p driftguard-desktop --features custom-protocol
 .\target\debug\driftguard-desktop.exe
@@ -48,6 +51,10 @@ cargo test --workspace
 npm.cmd --prefix server ci
 npm.cmd --prefix server test
 ```
+
+`scripts` 的华为健康桥接测试为 `python -m unittest discover -s scripts -p "test_huawei_health_bridge.py"`。
+
+`android` 单测（`ActivityRebuilderTest` 为纯 Java `main` 运行器）和离线 APK 构建命令见 [android/README.md](../android/README.md)。
 
 ## 文档怎么跟着版本走
 
