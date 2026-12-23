@@ -167,18 +167,17 @@ def _extract_activity_rows(section_obj) -> list[dict]:
 def load_bridge_state(repo_root: Path) -> dict:
     state_path = repo_root / "cloud" / ".huawei-health-state.local.json"
     if not state_path.exists():
-        return {"last_hr_ts_ms": 0, "day_hashes": {}}
+        return {"day_hashes": {}, "hr_hashes": {}}
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             return {
-                "last_hr_ts_ms": int(data.get("last_hr_ts_ms") or 0),
                 "day_hashes": dict(data.get("day_hashes") or {}),
                 "hr_hashes": dict(data.get("hr_hashes") or {}),
             }
     except (OSError, ValueError, TypeError):
         pass
-    return {"last_hr_ts_ms": 0, "day_hashes": {}}
+    return {"day_hashes": {}, "hr_hashes": {}}
 
 
 def save_bridge_state(repo_root: Path, state: dict) -> None:
@@ -187,9 +186,11 @@ def save_bridge_state(repo_root: Path, state: dict) -> None:
     if len(day_hashes) > 14:
         for old_key in sorted(day_hashes.keys())[:-14]:
             day_hashes.pop(old_key, None)
-    payload = {"last_hr_ts_ms": int(state.get("last_hr_ts_ms") or 0), "day_hashes": day_hashes}
-    payload["hr_hashes"] = {day: hashes for day, hashes in state.get("hr_hashes", {}).items()
-                            if day in day_hashes}
+    payload = {
+        "day_hashes": day_hashes,
+        "hr_hashes": {day: hashes for day, hashes in state.get("hr_hashes", {}).items()
+                      if day in day_hashes},
+    }
     temp = state_path.with_suffix(".tmp")
     temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     temp.replace(state_path)
@@ -374,10 +375,8 @@ def sync_once(
     ingest_token = str(cfg.get("local_ingest_token") or cfg["ingest_token"])
     today_iso = dt.datetime.now(tz=TZ_SHANGHAI).strftime("%Y-%m-%d")
     posted_days = []
-    last_hr_ts_ms = int((state or {}).get("last_hr_ts_ms") or 0)
     day_hashes: dict[str, str] = dict((state or {}).get("day_hashes") or {})
     hr_hashes = dict((state or {}).get("hr_hashes") or {})
-    max_sent_hr_ts = last_hr_ts_ms
     skipped_days = 0
 
     for d_iso in sorted(per_day):
@@ -407,7 +406,6 @@ def sync_once(
         if changed:
             payload["heart_rate"] = changed
             payload["hr_bucket_snapshot"] = True
-            max_sent_hr_ts = max(max_sent_hr_ts, max(x["timestamp"] for x in changed))
         if bucket["spo2"]:
             bucket["spo2"].sort(key=lambda x: x["timestamp"])
             payload["spo2"] = bucket["spo2"]
@@ -441,7 +439,6 @@ def sync_once(
         )
 
     if state is not None:
-        state["last_hr_ts_ms"] = max_sent_hr_ts
         state["day_hashes"] = day_hashes
         state["hr_hashes"] = hr_hashes
 

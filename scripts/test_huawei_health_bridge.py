@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +38,12 @@ class BridgeTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "cloud").mkdir()
+                path = root / "cloud" / ".huawei-health-state.local.json"
+                legacy = {**state, "last_hr_ts_ms": base + 901000}
+                path.write_text(json.dumps(legacy), encoding="utf-8")
+                state = bridge.load_bridge_state(root)
                 bridge.save_bridge_state(root, state)
+                self.assertNotIn("last_hr_ts_ms", json.loads(path.read_text(encoding="utf-8")))
                 state = bridge.load_bridge_state(root)
             self.assertEqual(bridge.sync_once(cfg, state=state)["skipped_days"], 1)
             add(2000)
