@@ -38,7 +38,7 @@ public final class RecoveryJob extends JobService {
     private static boolean stale(Context context) {
         Prefs prefs = new Prefs(context);
         long age = System.currentTimeMillis() - prefs.getLastHeartbeatAt();
-        return prefs.isServiceEnabled() && (age < 0 || age >= INTERVAL);
+        return prefs.active(prefs.target()) && (age < 0 || age >= INTERVAL);
     }
 
     static void check(Context context) {
@@ -63,8 +63,10 @@ public final class RecoveryJob extends JobService {
         if (!stale(this) || worker != null) return false;
         worker = new Thread(() -> {
             try (LocationAreaResolver resolver = new LocationAreaResolver(this)) {
-                KomaMonitorService.collect(this, resolver, true, null);
-                KomaMonitorService.syncNetwork(this);
+                Prefs prefs = new Prefs(this);
+                SyncTarget target = prefs.target();
+                KomaMonitorService.collect(this, prefs, target, resolver, true, null);
+                KomaMonitorService.syncNetwork(this, prefs, target);
             } finally {
                 if (worker == Thread.currentThread()) {
                     worker = null;

@@ -191,7 +191,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text="云端 Worker 地址"
+                android:text="云端地址（HTTPS，本机回环可用 HTTP）"
                 android:textColor="#57645B"
                 android:textSize="12sp" />
 
@@ -255,9 +255,18 @@
                 android:layout_height="wrap_content"
                 android:hint="粘贴 INGEST_TOKEN"
                 android:inputType="textPassword"
+                android:importantForAutofill="no"
+                android:saveEnabled="false"
                 android:singleLine="true"
                 android:textColor="#222E26"
                 android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="切换地址或设备 ID 需重新填写 Token。待传记录只会发往原目标，切回后可继续同步。更换同一目标的 Token 不影响队列。"
+                android:textColor="#57645B"
+                android:textSize="12sp" />
 
             <CheckBox
                 android:id="@+id/cbLocation"

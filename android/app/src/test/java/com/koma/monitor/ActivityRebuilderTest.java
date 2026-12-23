@@ -57,10 +57,11 @@ public final class ActivityRebuilderTest {
         System.out.println("PASS 5s filter and 10s merge limit");
 
         RawEvent unlock = event(7000,UNLOCKED,"");
-        r = rebuild(List.of(event(10,UNLOCKED,""),unlock,unlock,event(12000,UNLOCKED,""),
-                event(13000,UNLOCKED,"")),7000,12000,false);
-        check(r.unlocks.equals(List.of(7000L,12000L)),"unlock times");
-        System.out.println("PASS unique unlock timestamps and inclusive range");
+        r = rebuild(List.of(event(0,LOCKED,""),event(1000,RESUMED,"a"),unlock,unlock,
+                event(12000,UNLOCKED,""),event(13000,LOCKED,"")),7000,12000,true);
+        check(r.segments.size()==1 && r.open!=null && r.open.label.equals("a"),"active app after unlock");
+        segment(r,0,7000,12000);
+        System.out.println("PASS duplicate unlocks and foreground at scan boundary");
 
         r = rebuild(List.of(start),3000,9000,true);
         segment(r,0,3000,9000);

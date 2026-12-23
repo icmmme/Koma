@@ -38,6 +38,7 @@ public final class MainActivity extends AppCompatActivity {
     private CheckBox cbLocation;
     private BroadcastReceiver statusReceiver;
     private boolean startFailed;
+    private int statusRevision;
     private final java.util.concurrent.ExecutorService statusReader =
             java.util.concurrent.Executors.newSingleThreadExecutor();
 
@@ -66,29 +67,29 @@ public final class MainActivity extends AppCompatActivity {
         etToken = findViewById(R.id.etToken);
         cbLocation = findViewById(R.id.cbLocation);
 
-        etCloudUrl.setText(prefs.getCloudUrl());
-        etDeviceName.setText(prefs.getDeviceName());
-        etDeviceId.setText(prefs.getDeviceId());
-        etToken.setText(prefs.getToken());
-        cbLocation.setChecked(prefs.isLocationEnabled());
+        showTarget(prefs.target());
 
         btnSaveConfig.setOnClickListener(v -> {
-            saveFields();
-            Toast.makeText(this, "已保存配置", Toast.LENGTH_SHORT).show();
+            SyncTarget previous = prefs.target();
+            SyncTarget saved = saveFields();
+            if (saved == null) return;
+            if (!previous.key.equals(saved.key) && saved.since > 0) {
+                Toast.makeText(this, "已切换目标，旧记录保留在原队列。仅采集切换后的新记录", Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, "已保存配置", Toast.LENGTH_SHORT).show();
+            }
+            if (prefs.active(saved) && !KomaMonitorService.isRunning) startMonitorService(false);
+            refreshUi();
         });
 
         btnToggleService.setOnClickListener(v -> {
-            saveFields();
             if (prefs.isServiceEnabled()) {
                 prefs.setServiceEnabled(false);
                 RecoveryJob.cancel(this);
                 stopService(new Intent(this, KomaMonitorService.class));
                 startFailed = false;
             } else {
-                if (prefs.getToken().isEmpty()) {
-                    Toast.makeText(this, "请先填入写入 Token（INGEST_TOKEN）", Toast.LENGTH_SHORT).show();
-                    return;
-                }
+                if (!saveForSync()) return;
                 prefs.setServiceEnabled(true);
                 startMonitorService(false);
             }
@@ -96,11 +97,7 @@ public final class MainActivity extends AppCompatActivity {
         });
 
         btnSyncNow.setOnClickListener(v -> {
-            saveFields();
-            if (prefs.getToken().isEmpty()) {
-                Toast.makeText(this, "请先填入写入 Token（INGEST_TOKEN）", Toast.LENGTH_SHORT).show();
-                return;
-            }
+            if (!saveForSync()) return;
             prefs.setServiceEnabled(true);
             if (startMonitorService(true)) {
                 Toast.makeText(this, "已触发同步", Toast.LENGTH_SHORT).show();
@@ -127,14 +124,34 @@ public final class MainActivity extends AppCompatActivity {
         };
     }
 
-    private void saveFields() {
-        prefs.saveConfig(
-                etCloudUrl.getText().toString(),
-                etDeviceName.getText().toString(),
-                etDeviceId.getText().toString(),
-                etToken.getText().toString(),
-                cbLocation.isChecked()
-        );
+    private void showTarget(SyncTarget target) {
+        etCloudUrl.setText(target.url);
+        etDeviceName.setText(target.name);
+        etDeviceId.setText(target.device);
+        etToken.setText("");
+        etToken.setHint(target.token.isEmpty() ? "粘贴 INGEST_TOKEN" : "已保存，同一目标留空沿用");
+        cbLocation.setChecked(target.locationEnabled);
+    }
+
+    private SyncTarget saveFields() {
+        try {
+            SyncTarget saved = prefs.saveConfig(etCloudUrl.getText().toString(), etDeviceName.getText().toString(),
+                    etDeviceId.getText().toString(), etToken.getText().toString(), cbLocation.isChecked());
+            showTarget(saved);
+            return saved;
+        } catch (IllegalArgumentException | IllegalStateException invalid) {
+            Toast.makeText(this, invalid.getMessage(), Toast.LENGTH_LONG).show();
+            return null;
+        }
+    }
+
+    private boolean saveForSync() {
+        SyncTarget saved = saveFields();
+        if (saved == null) return false;
+        if (!saved.token.isEmpty()) return true;
+        etToken.setError("请先填入写入 Token（INGEST_TOKEN）");
+        etToken.requestFocus();
+        return false;
     }
 
     private boolean startMonitorService(boolean syncNow) {
@@ -178,7 +195,7 @@ public final class MainActivity extends AppCompatActivity {
         } else {
             registerReceiver(statusReceiver, new IntentFilter(KomaMonitorService.ACTION_STATUS_UPDATED));
         }
-        if (prefs.isServiceEnabled() && !KomaMonitorService.isRunning && !prefs.getToken().isEmpty()) {
+        if (prefs.active(prefs.target()) && !KomaMonitorService.isRunning) {
             startMonitorService(false);
         }
         refreshUi();
@@ -198,27 +215,35 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void refreshUi() {
+        int revision = ++statusRevision;
+        SyncTarget target = prefs.target();
         boolean enabled = prefs.isServiceEnabled();
         boolean running = KomaMonitorService.isRunning;
         String serviceStatus = "已关闭";
-        if (enabled) {
-            if (running) {
+        if (target.urlError != null) {
+            serviceStatus = "同步已暂停，" + target.urlError;
+        } else if (enabled) {
+            if (target.token.isEmpty()) {
+                serviceStatus = "待配置当前目标的写入 Token";
+            } else if (running) {
                 serviceStatus = "正在后台监控";
-            } else if (prefs.getToken().isEmpty()) {
-                serviceStatus = "待配置写入 Token";
             } else if (startFailed) {
                 serviceStatus = "启动失败，可点击「立即同步一次」重试";
             } else {
                 serviceStatus = "已启用，服务暂未运行";
             }
         }
-        String status = "采集服务：" + serviceStatus;
+        String status = "采集服务：" + serviceStatus + "\n当前目标：" + target.url + " · " + target.device;
         tvStatus.setText(status);
         statusReader.execute(() -> {
             try {
-                int count = new UploadQueue(this).size();
+                KomaStore store = KomaStore.get(this);
+                int count = store.size(target.key);
+                int other = store.otherPending(target.key);
                 runOnUiThread(() -> {
-                    if (!isDestroyed()) tvStatus.setText(status + " · 本地待同步 " + count + " 批");
+                    if (isDestroyed() || revision != statusRevision) return;
+                    tvStatus.setText(status + "\n此目标待同步 " + count + " 批"
+                            + (other == 0 ? "" : " · 已隔离其他或未知目标 " + other + " 批"));
                 });
             } catch (android.database.SQLException failure) {
                 android.util.Log.e("Koma", "Cannot read queue size", failure);

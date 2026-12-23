@@ -41,7 +41,6 @@ public final class ActivityRebuilder {
 
     public static final class Result {
         final List<AppSegment> segments = new ArrayList<>();
-        final List<Long> unlocks = new ArrayList<>();
         RawEvent open;
         private AppSegment previous;
 
@@ -111,8 +110,6 @@ public final class ActivityRebuilder {
                     break;
                 case UNLOCKED:
                     locked = screenOff = false;
-                    if (last >= fromMs && (result.unlocks.isEmpty()
-                            || result.unlocks.get(result.unlocks.size() - 1) != last)) result.unlocks.add(last);
                     break;
             }
             // Some devices resume an activity just before dismissing the keyguard.

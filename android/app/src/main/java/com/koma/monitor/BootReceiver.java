@@ -14,13 +14,14 @@ public final class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
                 && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
         Prefs prefs = new Prefs(context);
-        if (!prefs.isServiceEnabled() || prefs.getToken().isEmpty()) return;
+        SyncTarget target = prefs.target();
+        if (!prefs.active(target)) return;
         Intent svc = new Intent(context, KomaMonitorService.class);
         RecoveryJob.schedule(context);
         try {
             context.startForegroundService(svc);
         } catch (IllegalStateException | SecurityException denied) {
-            prefs.setLastSyncText("后台启动受限，已安排定期补传");
+            prefs.setLastSyncText(target, "后台启动受限，已安排定期补传");
         }
     }
 }

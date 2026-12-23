@@ -10,44 +10,34 @@ import java.util.List;
 
 final class UploadQueue {
     static final String HEARTBEAT = "/api/heartbeat", ACTIVITY = "/api/activity";
-    private final KomaStore store;
+    private UploadQueue() {}
 
-    UploadQueue(Context context) {
-        store = KomaStore.get(context);
-    }
-
-    int size() {
-        return store.size();
-    }
-
-    // Snapshot rows before HTTP. An overlapping collection can replace a row with a
-    // fresh id, so a late acknowledgement never deletes a newer version.
-    static synchronized int drain(Context context) throws Exception {
-        Prefs prefs = new Prefs(context);
+    // Snapshot rows before HTTP. Both an overlapping upsert and a config revision
+    // invalidate late results. A credential rotation keeps ownership of pending work.
+    static synchronized int drain(Context context, Prefs prefs, SyncTarget target) throws Exception {
+        if (!prefs.active(target)) return 0;
         KomaStore store = KomaStore.get(context);
-        Prefs.Target config = new Prefs.Target(prefs);
-        String url = config.url, device = config.device, token = config.token, target = config.key;
-        if (token.isEmpty() || !target.equals(prefs.currentUploadTarget())) return 0;
         int sent = 0;
         Exception failure = null;
-        for (KomaStore.Request request : store.batch(target)) {
-            if (!prefs.isServiceEnabled() || !target.equals(prefs.currentUploadTarget())
-                    || Thread.currentThread().isInterrupted()) break;
+        for (KomaStore.Request request : store.batch(target.key)) {
+            if (!prefs.active(target)) break;
             try {
                 JSONObject body = new JSONObject(request.body);
-                body.put("device_id", device);
-                body.put("device_name", config.name);
-                if (HEARTBEAT.equals(request.endpoint)) body.put("name", config.name);
-                CloudClient.postQueued(url + request.endpoint, token, body);
-                if (!store.ack(request, target)) continue;
-                if (HEARTBEAT.equals(request.endpoint)) prefs.markHeartbeatSent(url, device);
-                JSONArray segments = body.optJSONArray("segments");
-                if (segments != null && segments.length() > 0) {
-                    prefs.markActivitySent(url, device, segments.length(), System.currentTimeMillis());
+                if (!target.device.equals(body.optString("device_id"))
+                        || !(HEARTBEAT.equals(request.endpoint) || ACTIVITY.equals(request.endpoint))) {
+                    throw new IllegalStateException("Unbound legacy payload");
                 }
+                boolean heartbeat = HEARTBEAT.equals(request.endpoint);
+                body.put("device_name", target.name);
+                if (heartbeat) body.put("name", target.name);
+                if (!CloudClient.postQueued(target, request.endpoint, body, () -> prefs.active(target))) break;
+                if (!prefs.active(target) || !store.ack(request, target.key)) continue;
+                JSONArray segments = body.optJSONArray("segments");
+                prefs.markSent(target, heartbeat, segments == null ? 0 : segments.length());
                 sent++;
             } catch (Exception e) {
-                store.failed(request, e);
+                if (!prefs.active(target)) break;
+                store.failed(request, target.key);
                 failure = e;
                 // Isolate endpoint errors, but bound retries during a network outage.
                 if (e instanceof java.io.IOException && !(e instanceof CloudClient.UploadException)) break;

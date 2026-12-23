@@ -105,7 +105,7 @@ public final class UsageCollector {
                 case UsageEvents.Event.DEVICE_STARTUP:
                     String pkg = event.getPackageName();
                     raw.add(new ActivityRebuilder.RawEvent(event.getTimeStamp(), type, pkg,
-                            resolveAppLabel(pm, labels, pkg)));
+                            type == UsageEvents.Event.ACTIVITY_RESUMED ? resolveAppLabel(pm, labels, pkg) : null));
             }
         }
         return raw;

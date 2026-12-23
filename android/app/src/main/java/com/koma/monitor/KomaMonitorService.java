@@ -39,7 +39,8 @@ public final class KomaMonitorService extends Service {
     private long nextActivitySyncAt;
     private LocationAreaResolver locationAreaResolver;
     private final ScheduledExecutorService uploader = Executors.newSingleThreadScheduledExecutor();
-    private final java.util.concurrent.atomic.AtomicBoolean uploading = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicReference<SyncTarget> pendingUpload =
+            new java.util.concurrent.atomic.AtomicReference<>();
 
     @Override
     public void onCreate() {
@@ -73,7 +74,7 @@ public final class KomaMonitorService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Prefs prefs = new Prefs(this);
-        if (!prefs.isServiceEnabled() || prefs.getToken().isEmpty()) {
+        if (!prefs.active(prefs.target())) {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
@@ -92,78 +93,76 @@ public final class KomaMonitorService extends Service {
 
     private void syncOnce(boolean includeLocation, Long unlock) {
         if (includeLocation) nextActivitySyncAt = SystemClock.elapsedRealtime() + ACTIVITY_INTERVAL_MS;
-        collect(this, locationAreaResolver, includeLocation, unlock);
-        if (uploading.compareAndSet(false, true) && !uploader.isShutdown()) {
-            uploader.execute(() -> {
-                try {
-                    syncNetwork(this);
-                } finally {
-                    uploading.set(false);
-                }
-            });
+        Prefs prefs = new Prefs(this);
+        SyncTarget target = prefs.target();
+        collect(this, prefs, target, locationAreaResolver, includeLocation, unlock);
+        // Coalesce waiting drains, but let a new target run immediately after an in-flight request.
+        if (prefs.active(target) && pendingUpload.getAndSet(target) == null && !uploader.isShutdown()) {
+            uploader.execute(() -> syncNetwork(this, prefs, pendingUpload.getAndSet(null)));
         }
     }
 
     // Serialize service and job scans only. Never wait for HTTP while holding this lock.
-    static synchronized void collect(Context context, LocationAreaResolver resolver,
+    static synchronized void collect(Context context, Prefs prefs, SyncTarget target, LocationAreaResolver resolver,
                                      boolean includeLocation, Long unlock) {
-        Prefs prefs = new Prefs(context);
-        if (!prefs.isServiceEnabled() || Thread.currentThread().isInterrupted()) return;
+        if (!prefs.active(target)) return;
         try {
-            long now = System.currentTimeMillis();
             KomaStore store = KomaStore.get(context);
-            long from = store.scanFrom(now);
+            SyncTarget.Scan scan = store.scan(target, System.currentTimeMillis());
             java.util.List<ActivityRebuilder.RawEvent> events;
             try {
-                events = UsageCollector.collectRange(context, from, now);
+                events = scan.from > scan.now ? java.util.Collections.emptyList()
+                        : UsageCollector.collectRange(context, scan.from, scan.now);
             } catch (RuntimeException unavailable) {
                 events = null;
             }
             // Android 8 has no KEYGUARD_HIDDEN. On newer versions USER_PRESENT
             // wakes the scanner, and the overlapping query supplies the exact time.
             Long fallback = events == null || Build.VERSION.SDK_INT < 28 ? unlock : null;
-            store.persist(prefs, events, from, now, UsageCollector.isScreenInteractiveUnlocked(context),
+            store.persist(prefs, target, events, scan, UsageCollector.isScreenInteractiveUnlocked(context),
                     UsageCollector.readBattery(context), fallback);
-            recordAttempt(context, prefs, events == null ? "应用记录不可用，保留扫描进度" : "已保存到本地");
-            if (includeLocation && prefs.isLocationEnabled()) {
+            recordAttempt(context, prefs, target, events == null ? "应用记录不可用，保留扫描进度" : "已保存到本地");
+            if (includeLocation && target.locationEnabled && prefs.active(target)) {
                 try {
                     Location loc = UsageCollector.readLastKnownLocation(context);
-                    if (loc != null) store.location(prefs, loc, resolver.resolve(loc));
+                    if (loc != null && scan.owns(loc.getTime())) {
+                        store.location(prefs, target, scan, loc, resolver.resolve(loc));
+                    }
                 } catch (Exception failure) {
-                    recordAttempt(context, prefs, "位置记录失败，其他记录已保存");
+                    recordAttempt(context, prefs, target, "位置记录失败，其他记录已保存");
                 }
             }
         } catch (Exception failure) {
             android.util.Log.e("Koma", "Local collection failed", failure);
-            recordAttempt(context, prefs, "本地采集失败，保留上次进度");
+            recordAttempt(context, prefs, target, "本地采集失败，保留上次进度");
         }
     }
 
-    static void syncNetwork(Context context) {
-        Prefs prefs = new Prefs(context);
-        if (!prefs.isServiceEnabled() || Thread.currentThread().isInterrupted()) return;
+    static void syncNetwork(Context context, Prefs prefs, SyncTarget target) {
+        if (!prefs.active(target)) return;
         try {
-            int sent = UploadQueue.drain(context);
-            if (sent > 0) recordAttempt(context, prefs, "已同步 " + sent + " 批记录");
+            int sent = UploadQueue.drain(context, prefs, target);
+            if (sent > 0) recordAttempt(context, prefs, target, "已同步 " + sent + " 批记录");
         } catch (Exception failure) {
-            recordAttempt(context, prefs, "待重试 · " + describeFailure(failure));
+            recordAttempt(context, prefs, target, "待重试 · " + describeFailure(failure));
         }
     }
+
     private static String describeFailure(Exception e) {
         if (e instanceof CloudClient.UploadException) {
             CloudClient.UploadException failure = (CloudClient.UploadException) e;
-            if (failure.dailyWriteLimitReached) return "云端今日写入额度已用完";
             if (failure.statusCode == 401) return "写入 Token 未通过验证";
-            return "HTTP " + failure.statusCode;
+            return failure.getMessage();
         }
         if (e instanceof SocketTimeoutException) return "网络请求超时";
         if (e instanceof IOException) return "无法连接云端";
         return "处理记录时出错";
     }
 
-    private static void recordAttempt(Context context, Prefs prefs, String text) {
+    private static void recordAttempt(Context context, Prefs prefs, SyncTarget target, String text) {
+        if (!prefs.active(target)) return;
         String time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(new Date());
-        prefs.setLastSyncText(time + " · " + text);
+        prefs.setLastSyncText(target, time + " · " + text);
         context.sendBroadcast(new Intent(ACTION_STATUS_UPDATED).setPackage(context.getPackageName()));
     }
 
@@ -172,15 +171,13 @@ public final class KomaMonitorService extends Service {
     }
 
     private void createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Koma 后台同步",
-                    NotificationManager.IMPORTANCE_LOW
-            );
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.createNotificationChannel(ch);
-        }
+        NotificationChannel ch = new NotificationChannel(
+                CHANNEL_ID,
+                "Koma 后台同步",
+                NotificationManager.IMPORTANCE_LOW
+        );
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null) nm.createNotificationChannel(ch);
     }
 
     private Notification buildNotification(String text) {
@@ -191,10 +188,7 @@ public final class KomaMonitorService extends Service {
                 openIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
         );
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
-        return builder
+        return new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("Koma 手机伴侣")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_menu_recent_history)
