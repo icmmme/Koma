@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: web/package.json
+          cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Install frontend dependencies
         run: pnpm --dir web install --frozen-lockfile
@@ -38,6 +38,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+
+      - name: Check desktop version and release tag
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load Cargo metadata' }
+          $package = $metadata.packages | Where-Object name -eq 'driftguard-desktop'
+          $config = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
+          if ($package.version -ne $config.version) { throw 'Cargo and Tauri versions differ' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$($config.version)") {
+            throw 'Tag does not match the desktop version'
+          }
 
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
