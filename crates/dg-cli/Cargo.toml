@@ -9,7 +9,6 @@ anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
 dg-core = { path = "../dg-core" }
-dg-llm = { path = "../dg-llm" }
 dg-runtime = { path = "../dg-runtime" }
 dg-storage = { path = "../dg-storage" }
 dg-win = { path = "../dg-win" }

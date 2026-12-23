@@ -14,7 +14,7 @@
       {
         "label": "main",
         "title": "Koma",
-        "url": "index.html?window=main",
+        "url": "index.html",
         "width": 1140,
         "height": 760,
         "minWidth": 840,
@@ -43,7 +43,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY1Njk5OTIxMDNFNEMzMEIKUldRTHcrUURJWmxwOVFidnRCbTQwZVhwcGpSNUpUeGxaTGVjMSs5N0gyb2c2bllHR091QU91V0kK",
       "endpoints": [
-        "https://github.com/icmmme/DriftGuard/releases/latest/download/latest.json"
+        "https://github.com/icmmme/Koma/releases/latest/download/latest.json"
       ]
     }
   }

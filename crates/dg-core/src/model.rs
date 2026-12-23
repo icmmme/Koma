@@ -9,8 +9,6 @@ use thiserror::Error;
 pub enum CoreError {
     #[error("failed to parse rules config: {0}")]
     RulesParse(#[from] toml::de::Error),
-    #[error("invalid date or timezone offset")]
-    InvalidDateTime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,70 +121,6 @@ impl Segment {
     pub const fn duration_ms(&self) -> u64 {
         MonoMs::saturating_duration_ms(self.start_mono_ms, self.end_mono_ms)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Block {
-    pub start_utc_ms: UtcMs,
-    pub end_utc_ms: UtcMs,
-    pub start_mono_ms: MonoMs,
-    pub end_mono_ms: MonoMs,
-    pub merge_reason: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttributionStatus {
-    Tentative,
-    Final,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttributionSource {
-    Rule,
-    Cache,
-    LexicalMatch,
-    TextLlm,
-    VisionLlm,
-    UserCorrection,
-}
-
-impl AttributionSource {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Rule => "rule",
-            Self::Cache => "cache",
-            Self::LexicalMatch => "lexical_match",
-            Self::TextLlm => "text_llm",
-            Self::VisionLlm => "vision_llm",
-            Self::UserCorrection => "user_correction",
-        }
-    }
-
-    #[must_use]
-    pub fn from_db_str(s: &str) -> Option<Self> {
-        match s {
-            "rule" => Some(Self::Rule),
-            "cache" => Some(Self::Cache),
-            "lexical_match" => Some(Self::LexicalMatch),
-            "text_llm" => Some(Self::TextLlm),
-            "vision_llm" => Some(Self::VisionLlm),
-            "user_correction" => Some(Self::UserCorrection),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Attribution {
-    pub plan_id: String,
-    pub duration_ms: u64,
-    pub status: AttributionStatus,
-    pub source: AttributionSource,
-    pub confidence: f32,
-    pub evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

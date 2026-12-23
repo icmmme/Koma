@@ -6,16 +6,11 @@
 
 pub mod ext_server;
 
-use dg_core::rules::{
-    BlacklistSettings, RulesConfig, CATEGORY_BLACKLISTED, CATEGORY_POSSIBLE_IDLE,
-    CATEGORY_UNIDENTIFIED,
-};
-use dg_core::{
-    CoreEngine, IdleContext, IdleLevel, IdleStateMachine, MonoMs, Redacted, SideEffect,
-    SystemSignal, UtcMs,
-};
+use dg_core::rules::BlacklistSettings;
+use dg_core::{CoreEngine, Segment, SideEffect, SystemSignal, UtcMs};
 use dg_storage::{Storage, StorageError};
 pub use ext_server::{start_ext_server, ExtServerHandle};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -54,278 +49,33 @@ impl IdleProbe for NoopIdleProbe {
     }
 }
 
-/// Mirrors `CoreEngine`'s unclosed active segment so `Runtime` can broadcast live state
-/// without mutating `dg-core` internals.
-struct LiveStateTracker {
-    idle_sm: IdleStateMachine,
-    current: Option<LiveActivityState>,
-    last_mono: Option<MonoMs>,
-    last_heartbeat: Option<(UtcMs, MonoMs)>,
-    is_locked: bool,
-    last_foreground: Option<(Option<String>, Option<Redacted<String>>, bool)>,
+/// UTC milliseconds for the most recently committed signal and its write.
+/// A zero timestamp means the actor has not yet processed a signal.
+#[derive(Debug, Default)]
+pub struct CaptureProgress {
+    pub last_signal_ms: AtomicI64,
+    pub last_write_ms: AtomicI64,
 }
 
-impl LiveStateTracker {
-    fn new(rules: &RulesConfig) -> Self {
+impl From<&Segment> for LiveActivityState {
+    fn from(seg: &Segment) -> Self {
         Self {
-            idle_sm: IdleStateMachine::new(rules.idle.clone()),
-            current: None,
-            last_mono: None,
-            last_heartbeat: None,
-            is_locked: false,
-            last_foreground: None,
+            process_name: seg.process_name.clone(),
+            title: seg.title.as_ref().map(|title| title.expose().clone()),
+            category: seg.category.clone(),
+            is_blacklisted: seg.is_blacklisted,
+            is_idle: seg.is_idle,
+            start_utc_ms: seg.start_utc_ms,
+            last_heartbeat_utc_ms: seg.end_utc_ms,
         }
-    }
-
-    fn current(&self) -> Option<LiveActivityState> {
-        self.current.clone()
-    }
-
-    fn clamp_mono(&mut self, mono_ms: MonoMs) -> MonoMs {
-        let clamped = match self.last_mono {
-            Some(prev) if mono_ms < prev => prev,
-            _ => mono_ms,
-        };
-        self.last_mono = Some(clamped);
-        clamped
-    }
-
-    fn on_blacklist_updated(&mut self, rules: &RulesConfig) {
-        if let Some((process, title, protected)) = &mut self.last_foreground {
-            if *protected
-                || rules.is_blacklisted(
-                    process.as_deref(),
-                    title.as_ref().map_or("", |t| t.expose().as_str()),
-                )
-            {
-                *process = None;
-                *title = None;
-                *protected = true;
-                if let Some(active) = self.current.as_mut().filter(|s| !s.is_idle) {
-                    active.process_name = None;
-                    active.title = None;
-                    active.is_blacklisted = true;
-                    active.category = CATEGORY_BLACKLISTED.to_string();
-                }
-            }
-        }
-    }
-
-    fn on_signal(&mut self, signal: &SystemSignal, rules: &RulesConfig) {
-        match signal {
-            SystemSignal::ForegroundChanged {
-                utc_ms,
-                mono_ms,
-                process_name,
-                title,
-                ..
-            } => {
-                let mono_ms = self.clamp_mono(*mono_ms);
-                self.last_heartbeat = Some((*utc_ms, mono_ms));
-
-                let is_blacklisted = rules.is_blacklisted(process_name.as_deref(), title.expose());
-                let sanitized_process = if is_blacklisted {
-                    None
-                } else {
-                    process_name.clone()
-                };
-                let sanitized_title = if is_blacklisted {
-                    None
-                } else {
-                    Some(title.clone())
-                };
-
-                self.last_foreground = Some((
-                    sanitized_process.clone(),
-                    sanitized_title.clone(),
-                    is_blacklisted,
-                ));
-
-                if !self.is_locked && self.idle_sm.level() != IdleLevel::PossibleIdle {
-                    let is_same = self.current.as_ref().is_some_and(|seg| {
-                        !seg.is_idle
-                            && seg.process_name == sanitized_process
-                            && seg.title.as_deref()
-                                == sanitized_title.as_ref().map(|t| t.expose().as_str())
-                            && seg.is_blacklisted == is_blacklisted
-                    });
-
-                    if is_same {
-                        if let Some(seg) = &mut self.current {
-                            seg.last_heartbeat_utc_ms = *utc_ms;
-                        }
-                    } else {
-                        self.open_foreground_segment(
-                            *utc_ms,
-                            sanitized_process,
-                            sanitized_title,
-                            is_blacklisted,
-                            rules,
-                        );
-                    }
-                } else if let Some(seg) = &mut self.current {
-                    seg.last_heartbeat_utc_ms = *utc_ms;
-                }
-            }
-            SystemSignal::Heartbeat { utc_ms, mono_ms } => {
-                let mono_ms = self.clamp_mono(*mono_ms);
-                self.last_heartbeat = Some((*utc_ms, mono_ms));
-                if let Some(seg) = &mut self.current {
-                    seg.last_heartbeat_utc_ms = *utc_ms;
-                }
-            }
-            SystemSignal::InputTick {
-                utc_ms,
-                mono_ms,
-                last_input_tick_ms,
-            } => {
-                let mono_ms = self.clamp_mono(*mono_ms);
-                self.last_heartbeat = Some((*utc_ms, mono_ms));
-                let is_reading = self.is_current_reading_app(rules);
-                let transition =
-                    self.idle_sm
-                        .on_input_tick(mono_ms, *last_input_tick_ms, is_reading);
-                self.apply_idle_transition(*utc_ms, transition.level, rules);
-                if let Some(seg) = &mut self.current {
-                    seg.last_heartbeat_utc_ms = *utc_ms;
-                }
-            }
-            SystemSignal::IdleContextResult {
-                utc_ms,
-                mono_ms,
-                has_audio,
-                screen_changed,
-                is_reading_app,
-            } => {
-                let mono_ms = self.clamp_mono(*mono_ms);
-                let transition = self.idle_sm.on_context_result(
-                    mono_ms,
-                    IdleContext {
-                        has_audio: *has_audio,
-                        screen_changed: *screen_changed,
-                        is_reading_app: *is_reading_app || self.is_current_reading_app(rules),
-                    },
-                );
-                self.apply_idle_transition(*utc_ms, transition.level, rules);
-            }
-            SystemSignal::SessionLocked { mono_ms, .. } => {
-                let _ = self.clamp_mono(*mono_ms);
-                self.is_locked = true;
-                self.current = None;
-            }
-            SystemSignal::SessionUnlocked { utc_ms, mono_ms } => {
-                let mono_ms = self.clamp_mono(*mono_ms);
-                self.is_locked = false;
-                self.last_heartbeat = Some((*utc_ms, mono_ms));
-                self.idle_sm.reset_on_unlock(mono_ms);
-                if let Some((proc_name, title, is_blacklisted)) = self.last_foreground.clone() {
-                    self.open_foreground_segment(*utc_ms, proc_name, title, is_blacklisted, rules);
-                }
-            }
-            SystemSignal::Shutdown { mono_ms, .. } => {
-                let _ = self.clamp_mono(*mono_ms);
-                self.current = None;
-            }
-        }
-    }
-
-    fn clear(&mut self) {
-        self.current = None;
-    }
-
-    fn is_current_reading_app(&self, rules: &RulesConfig) -> bool {
-        self.last_foreground
-            .as_ref()
-            .is_some_and(|(proc_name, title, is_blacklisted)| {
-                if *is_blacklisted {
-                    return false;
-                }
-                let title_str = title.as_ref().map_or("", |t| t.expose().as_str());
-                rules.is_reading_app(proc_name.as_deref(), title_str)
-            })
-    }
-
-    fn apply_idle_transition(&mut self, utc_ms: UtcMs, level: IdleLevel, rules: &RulesConfig) {
-        if self.is_locked {
-            return;
-        }
-        match level {
-            IdleLevel::PossibleIdle => {
-                let already_idle = self.current.as_ref().is_some_and(|s| s.is_idle);
-                if !already_idle {
-                    let last_hb = self
-                        .last_heartbeat
-                        .map_or(utc_ms, |(u, _)| UtcMs(u.as_i64().max(utc_ms.as_i64())));
-                    self.current = Some(LiveActivityState {
-                        process_name: None,
-                        title: None,
-                        category: CATEGORY_POSSIBLE_IDLE.to_string(),
-                        is_blacklisted: false,
-                        is_idle: true,
-                        start_utc_ms: utc_ms,
-                        last_heartbeat_utc_ms: last_hb,
-                    });
-                }
-            }
-            IdleLevel::Active | IdleLevel::Level2Probing => {
-                let was_idle = self.current.as_ref().is_some_and(|s| s.is_idle);
-                if was_idle {
-                    if let Some((proc_name, title, is_blacklisted)) = self.last_foreground.clone() {
-                        self.open_foreground_segment(
-                            utc_ms,
-                            proc_name,
-                            title,
-                            is_blacklisted,
-                            rules,
-                        );
-                    } else {
-                        self.current = None;
-                    }
-                }
-            }
-        }
-    }
-
-    fn open_foreground_segment(
-        &mut self,
-        utc_ms: UtcMs,
-        process_name: Option<String>,
-        title: Option<Redacted<String>>,
-        is_blacklisted: bool,
-        rules: &RulesConfig,
-    ) {
-        let (sanitized_process, sanitized_title, category) = if is_blacklisted {
-            (None, None, CATEGORY_BLACKLISTED.to_string())
-        } else {
-            let title_str = title.as_ref().map_or("", |t| t.expose().as_str());
-            let category = match rules.match_rule(process_name.as_deref(), title_str) {
-                Some(m) => m.category,
-                None => CATEGORY_UNIDENTIFIED.to_string(),
-            };
-            (process_name, title.map(Redacted::into_inner), category)
-        };
-
-        let last_hb = self
-            .last_heartbeat
-            .map_or(utc_ms, |(u, _)| UtcMs(u.as_i64().max(utc_ms.as_i64())));
-
-        self.current = Some(LiveActivityState {
-            process_name: sanitized_process,
-            title: sanitized_title,
-            category,
-            is_blacklisted,
-            is_idle: false,
-            start_utc_ms: utc_ms,
-            last_heartbeat_utc_ms: last_hb,
-        });
     }
 }
 
 pub struct Runtime {
     engine: CoreEngine,
     storage: Storage,
-    idle_probe: Arc<dyn IdleProbe>,
-    signal_tx: Option<mpsc::Sender<SystemSignal>>,
+    idle_probe: Option<(Arc<dyn IdleProbe>, mpsc::WeakSender<SystemSignal>)>,
+    progress: Option<Arc<CaptureProgress>>,
     blacklist: Option<watch::Receiver<BlacklistSettings>>,
     live_state_tx: Option<watch::Sender<Option<LiveActivityState>>>,
 }
@@ -336,8 +86,8 @@ impl Runtime {
         Self {
             engine,
             storage,
-            idle_probe: Arc::new(NoopIdleProbe),
-            signal_tx: None,
+            idle_probe: None,
+            progress: None,
             blacklist: None,
             live_state_tx: None,
         }
@@ -351,13 +101,16 @@ impl Runtime {
         signal_tx: mpsc::Sender<SystemSignal>,
     ) -> Self {
         Self {
-            engine,
-            storage,
-            idle_probe,
-            signal_tx: Some(signal_tx),
-            blacklist: None,
-            live_state_tx: None,
+            // Do not keep the actor's own receiver alive after the collector exits.
+            idle_probe: Some((idle_probe, signal_tx.downgrade())),
+            ..Self::new(engine, storage)
         }
+    }
+
+    #[must_use]
+    pub fn with_progress(mut self, progress: Arc<CaptureProgress>) -> Self {
+        self.progress = Some(progress);
+        self
     }
 
     #[must_use]
@@ -378,64 +131,73 @@ impl Runtime {
         mut signal_rx: mpsc::Receiver<SystemSignal>,
     ) -> Result<(), RuntimeError> {
         info!("DriftGuard runtime actor started");
-        let mut saw_shutdown = false;
-        let mut live_tracker = LiveStateTracker::new(self.engine.rules());
+        if let Some(rx) = &mut self.blacklist {
+            self.engine.update_blacklist(rx.borrow_and_update().clone());
+        }
+        self.storage.recover_capture(self.engine.rules())?;
 
         loop {
             tokio::select! {
-                maybe_signal = signal_rx.recv() => {
-                    let Some(signal) = maybe_signal else {
-                        break;
-                    };
-                    if let Some(rx) = &mut self.blacklist {
-                        if rx.has_changed().unwrap_or(false) {
-                            let updated = rx.borrow_and_update().clone();
-                            self.engine.update_blacklist(updated);
-                            live_tracker.on_blacklist_updated(self.engine.rules());
-                        }
-                    }
-                    let is_shutdown = matches!(signal, SystemSignal::Shutdown { .. });
-                    live_tracker.on_signal(&signal, self.engine.rules());
-                    let effects = self.engine.handle_signal(signal);
-                    self.execute_effects(effects)?;
-                    self.publish_live_state(&live_tracker);
-                    if is_shutdown {
-                        saw_shutdown = true;
-                        break;
-                    }
-                }
+                // A queued settings change must protect the current interval
+                // before a queued switch, shutdown, or channel close saves it.
+                biased;
                 updated = recv_blacklist_update(&mut self.blacklist) => {
                     self.engine.update_blacklist(updated);
-                    live_tracker.on_blacklist_updated(self.engine.rules());
-                    self.publish_live_state(&live_tracker);
+                    self.storage.persist_capture(&[], self.engine.active_segment())?;
+                    self.publish_live_state();
+                }
+                maybe_signal = signal_rx.recv() => {
+                    let Some(signal) = maybe_signal else {
+                        let closed = self.engine.recover_unclosed_at_last_heartbeat()
+                            .map(SideEffect::PersistSegment);
+                        self.storage.persist_capture(closed.as_slice(), None)?;
+                        self.publish_live_state();
+                        break;
+                    };
+                    let is_shutdown = matches!(signal, SystemSignal::Shutdown { .. });
+                    self.process_signal(signal)?;
+                    if is_shutdown {
+                        break;
+                    }
                 }
             }
-        }
-
-        if !saw_shutdown {
-            if let Some(seg) = self.engine.recover_unclosed_at_last_heartbeat() {
-                self.storage.insert_segment(&seg)?;
-            }
-            live_tracker.clear();
-            self.publish_live_state(&live_tracker);
         }
 
         info!("DriftGuard runtime actor stopped");
         Ok(())
     }
 
-    fn publish_live_state(&self, tracker: &LiveStateTracker) {
+    fn publish_live_state(&self) {
         if let Some(tx) = &self.live_state_tx {
-            tx.send_replace(tracker.current());
+            tx.send_replace(self.engine.active_segment().map(LiveActivityState::from));
         }
     }
 
-    fn execute_effects(&self, effects: Vec<SideEffect>) -> Result<(), RuntimeError> {
+    fn process_signal(&mut self, signal: SystemSignal) -> Result<(), RuntimeError> {
+        let signal_time = match &signal {
+            SystemSignal::ForegroundChanged { utc_ms, .. }
+            | SystemSignal::Heartbeat { utc_ms, .. }
+            | SystemSignal::InputTick { utc_ms, .. }
+            | SystemSignal::IdleContextResult { utc_ms, .. }
+            | SystemSignal::SessionLocked { utc_ms, .. }
+            | SystemSignal::SessionUnlocked { utc_ms, .. }
+            | SystemSignal::Shutdown { utc_ms, .. } => *utc_ms,
+        };
+        let effects = self.engine.handle_signal(signal);
+        self.storage
+            .persist_capture(&effects, self.engine.active_segment())?;
+        if let Some(progress) = &self.progress {
+            progress
+                .last_signal_ms
+                .store(signal_time.0, Ordering::Release);
+            progress
+                .last_write_ms
+                .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
+        }
+        self.publish_live_state();
         for effect in effects {
             match effect {
-                SideEffect::PersistRawEvent(ev) => {
-                    self.storage.append_raw_event(&ev)?;
-                }
+                SideEffect::PersistRawEvent(_) => {}
                 SideEffect::PersistSegment(seg) => {
                     debug!(
                         category = %seg.category,
@@ -444,12 +206,13 @@ impl Runtime {
                         is_idle = seg.is_idle,
                         "persisted segment"
                     );
-                    self.storage.insert_segment(&seg)?;
                 }
                 SideEffect::ProbeIdleContext { utc_ms, mono_ms } => {
-                    if let Some(tx) = &self.signal_tx {
-                        let probe = Arc::clone(&self.idle_probe);
-                        let tx_clone = tx.clone();
+                    if let Some((probe, tx)) = &self.idle_probe {
+                        let Some(tx_clone) = tx.upgrade() else {
+                            continue;
+                        };
+                        let probe = Arc::clone(probe);
                         tokio::spawn(async move {
                             let res = tokio::time::timeout(
                                 Duration::from_millis(500),
@@ -495,6 +258,7 @@ async fn recv_blacklist_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dg_core::rules::{CATEGORY_BLACKLISTED, CATEGORY_POSSIBLE_IDLE};
     use dg_core::{MonoMs, Redacted, RulesConfig, UtcMs};
     use std::error::Error;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -531,6 +295,186 @@ mod tests {
             }
             tokio::time::timeout(Duration::from_secs(2), rx.changed()).await??;
         }
+    }
+
+    fn foreground(ms: u64, title: &str) -> SystemSignal {
+        SystemSignal::ForegroundChanged {
+            utc_ms: UtcMs(ms as i64),
+            mono_ms: MonoMs(ms),
+            process_name: Some("code.exe".into()),
+            title: Redacted::new(title.into()),
+            metadata_json: None,
+        }
+    }
+
+    fn tick(ms: u64) -> SystemSignal {
+        SystemSignal::InputTick {
+            utc_ms: UtcMs(ms as i64),
+            mono_ms: MonoMs(ms),
+            last_input_tick_ms: 42,
+        }
+    }
+
+    #[test]
+    fn failed_switch_preserves_committed_live_state_and_checkpoint() -> TestResult {
+        let storage = Storage::open_in_memory()?;
+        let tx = storage.read_transaction()?;
+        tx.execute_batch(
+            "CREATE TRIGGER reject_segment BEFORE INSERT ON segment
+             BEGIN SELECT RAISE(ABORT, 'write failed'); END;",
+        )?;
+        tx.commit()?;
+        let progress = Arc::new(CaptureProgress::default());
+        let (live_tx, live_rx) = watch::channel(None);
+        let mut runtime = Runtime::new(CoreEngine::new(RulesConfig::default()), storage)
+            .with_progress(progress.clone())
+            .with_live_state_sender(live_tx);
+        runtime.process_signal(foreground(100, "first"))?;
+        runtime.process_signal(tick(200))?;
+        let saved = live_rx.borrow().clone();
+        let write = progress.last_write_ms.load(Ordering::Acquire);
+        assert!(runtime.process_signal(foreground(300, "next")).is_err());
+        assert_eq!(*live_rx.borrow(), saved);
+        assert_eq!(progress.last_signal_ms.load(Ordering::Acquire), 200);
+        assert_eq!(progress.last_write_ms.load(Ordering::Acquire), write);
+        assert_eq!(runtime.storage.count_raw_events()?, 1);
+        assert_eq!(runtime.storage.segment_span()?, None);
+
+        // Even an unsuccessful recovery must leave the checkpoint intact.
+        assert!(runtime
+            .storage
+            .recover_capture(runtime.engine.rules())
+            .is_err());
+        let tx = runtime.storage.read_transaction()?;
+        tx.execute_batch("DROP TRIGGER reject_segment")?;
+        tx.commit()?;
+        runtime.storage.recover_capture(runtime.engine.rules())?;
+        let segments = runtime
+            .storage
+            .query_segments_between(UtcMs(0), UtcMs(500))?;
+        assert_eq!(segments.len(), 1);
+        assert_eq!(Some(LiveActivityState::from(&segments[0])), saved);
+        assert_eq!(segments[0].duration_ms(), 100);
+        Ok(())
+    }
+
+    #[test]
+    fn idle_and_locked_ticks_advance_progress_without_fabricating_activity() -> TestResult {
+        let progress = Arc::new(CaptureProgress::default());
+        let mut runtime = Runtime::new(
+            CoreEngine::new(RulesConfig::default()),
+            Storage::open_in_memory()?,
+        )
+        .with_progress(progress.clone());
+        runtime.process_signal(tick(1_000))?;
+        for ms in [301_000, 303_000] {
+            progress.last_write_ms.store(0, Ordering::Release);
+            runtime.process_signal(tick(ms))?;
+            assert_eq!(progress.last_signal_ms.load(Ordering::Acquire), ms as i64);
+            assert!(progress.last_write_ms.load(Ordering::Acquire) > 0);
+            if ms == 301_000 {
+                assert!(runtime.engine.active_segment().is_some_and(|s| s.is_idle));
+                runtime.process_signal(SystemSignal::SessionLocked {
+                    utc_ms: UtcMs(302_000),
+                    mono_ms: MonoMs(302_000),
+                })?;
+            }
+        }
+        assert!(runtime.engine.active_segment().is_none());
+        runtime.storage.recover_capture(runtime.engine.rules())?;
+        assert_eq!(
+            runtime.storage.segment_span()?,
+            Some((UtcMs(301_000), UtcMs(302_000)))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restart_recovers_once_with_old_or_new_privacy_rules() -> TestResult {
+        let dir = std::env::temp_dir().join(format!(
+            "dg-recovery-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        let path = dir.join("capture.db");
+        let protected = BlacklistSettings {
+            title_keywords: vec!["private".into()],
+            ..Default::default()
+        };
+        for (base, protect_before_restart) in [(0, true), (10_000, false)] {
+            let (tx, rx) = mpsc::channel(4);
+            let (live_tx, mut live_rx) = watch::channel(None);
+            let (settings_tx, settings_rx) = watch::channel(BlacklistSettings::default());
+            let actor = Runtime::new(
+                CoreEngine::new(RulesConfig::default()),
+                Storage::open(&path)?,
+            )
+            .with_blacklist_updates(settings_rx)
+            .with_live_state_sender(live_tx);
+            let handle = tokio::spawn(actor.run(rx));
+            tx.send(foreground(base + 100, "private")).await?;
+            tx.send(tick(base + 400)).await?;
+            wait_for_live_state(&mut live_rx, |s| {
+                s.is_some_and(|v| v.last_heartbeat_utc_ms == UtcMs(base as i64 + 400))
+            })
+            .await?;
+            if protect_before_restart {
+                settings_tx.send(protected.clone())?;
+                wait_for_live_state(&mut live_rx, |s| s.is_some_and(|v| v.is_blacklisted)).await?;
+            }
+            // A parallel reader must leave the actor's checkpoint alone.
+            let reader = Storage::open(&path)?;
+            let start = UtcMs(base as i64);
+            let end = UtcMs(base as i64 + 1_000);
+            assert!(reader.query_segments_between(start, end)?.is_empty());
+            handle.abort();
+            assert!(handle.await.is_err_and(|e| e.is_cancelled()));
+
+            let mut rules = RulesConfig::default();
+            if !protect_before_restart {
+                rules.blacklist = protected.clone();
+            }
+            let (tx, rx) = mpsc::channel(2);
+            tx.send(foreground(base + 800, "public")).await?;
+            tx.send(SystemSignal::Shutdown {
+                utc_ms: UtcMs(base as i64 + 900),
+                mono_ms: MonoMs(base + 900),
+            })
+            .await?;
+            Runtime::new(CoreEngine::new(rules), Storage::open(&path)?)
+                .run(rx)
+                .await?;
+            reader.recover_capture(&RulesConfig::default())?;
+            let segments = reader.query_segments_between(start, end)?;
+            assert_eq!(segments.len(), 2);
+            let recovered = &segments[0];
+            assert_eq!(recovered.duration_ms(), 300);
+            assert_eq!(recovered.end_utc_ms, UtcMs(base as i64 + 400));
+            assert!(recovered.is_blacklisted);
+            assert_eq!(recovered.category, CATEGORY_BLACKLISTED);
+            assert!(recovered.title.is_none());
+            assert!(recovered.process_name.is_none());
+            assert!(recovered.rule_id.is_none());
+            assert_eq!(segments[1].duration_ms(), 100);
+            assert!(!segments[1].is_blacklisted);
+        }
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn closing_all_collectors_finishes_even_with_probe_loopback() -> TestResult {
+        let (tx, rx) = mpsc::channel(2);
+        tx.send(foreground(10, "notes")).await?;
+        tx.send(tick(20)).await?;
+        let runtime = Runtime::with_idle_probe(
+            CoreEngine::new(RulesConfig::default()),
+            Storage::open_in_memory()?,
+            Arc::new(NoopIdleProbe),
+            tx,
+        );
+        tokio::time::timeout(Duration::from_secs(2), runtime.run(rx)).await??;
+        Ok(())
     }
 
     #[tokio::test]

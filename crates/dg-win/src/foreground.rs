@@ -6,9 +6,6 @@ use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
 };
@@ -109,35 +106,4 @@ fn read_process_basename(pid: u32) -> Option<String> {
         .file_name()
         .and_then(|n| n.to_str())
         .map(ToOwned::to_owned)
-}
-
-/// Returns `true` when Windows reports an exclusive fullscreen D3D app/game or presentation mode,
-/// allowing the desktop floating widget to auto-hide silently without interrupting the user.
-///
-/// Deliberately excludes `QUNS_BUSY`: on Windows 10/11, `SHQueryUserNotificationState` frequently
-/// reports `QUNS_BUSY` while on the desktop (`Progman`/`WorkerW`), with Focus Assist enabled, or
-/// with borderless maximized apps, which would falsely hide the widget on normal desktops.
-#[must_use]
-#[allow(unsafe_code)]
-pub fn is_fullscreen_app_active() -> bool {
-    // Never auto-hide if the foreground window is DriftGuard itself or the Windows desktop shell.
-    if let Some(fg) = read_foreground_snapshot() {
-        if fg.is_self {
-            return false;
-        }
-        if fg
-            .process_name
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case("explorer.exe"))
-        {
-            return false;
-        }
-    }
-
-    // SAFETY: `SHQueryUserNotificationState` takes no raw pointers outside the wrapper and
-    // returns `Result<QUERY_USER_NOTIFICATION_STATE>`.
-    match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE,
-        Err(_) => false,
-    }
 }

@@ -1,13 +1,12 @@
-use super::{CloudSegmentPayload, DesktopState, PrivacySettingsDto};
+use super::{limited, CloudSegmentPayload, Page, Upload};
 use dg_core::{RawEvent, RawEventKind, RulesConfig, UtcMs};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 #[derive(Serialize, Debug, Clone)]
 struct Visit {
     event_type: String,
     browser: String,
-    tab_id: Option<i64>,
-    window_id: Option<i64>,
     domain: String,
     title: String,
     media_playing: bool,
@@ -16,12 +15,32 @@ struct Visit {
 }
 
 const HEARTBEAT_LIMIT_MS: i64 = 90_000;
+const WINDOW_MS: i64 = 60 * 60_000;
+
+// Chromium also reports intranet names outside the Collector's accepted DNS
+// grammar. One such visit must not poison the entire pending activity batch.
+fn valid_domain(host: &str) -> bool {
+    if let Some(ip) = host.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        return ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
 
 fn visits(
     raw: &[RawEvent],
     segments: &[CloudSegmentPayload],
     rules: &RulesConfig,
     titles: bool,
+    window: Range<i64>,
 ) -> Vec<Visit> {
     let mut result = Vec::new();
     let mut active: Option<Visit> = None;
@@ -32,7 +51,7 @@ fn visits(
             | RawEventKind::SessionUnlocked
             | RawEventKind::Shutdown => {
                 if let Some(visit) = active.take() {
-                    append_visit(&mut result, visit, event.utc_ms.0, segments);
+                    append_visit(&mut result, visit, event.utc_ms.0, segments, &window);
                 }
                 continue;
             }
@@ -56,7 +75,7 @@ fn visits(
             continue;
         }
         if let Some(visit) = active.take() {
-            append_visit(&mut result, visit, event.utc_ms.0, segments);
+            append_visit(&mut result, visit, event.utc_ms.0, segments, &window);
         }
         let Some(obj) = extension else { continue };
         if blocked
@@ -78,21 +97,20 @@ fn visits(
         let Some(domain) = url.host_str() else {
             continue;
         };
-        if rules.is_blacklisted(Some(browser), title) || rules.is_blacklisted(Some(browser), domain)
+        let domain = domain.strip_suffix('.').unwrap_or(domain);
+        if !valid_domain(domain)
+            || rules.is_blacklisted(Some(browser), title)
+            || rules.is_blacklisted(Some(browser), domain)
         {
             continue;
         }
         active = Some(Visit {
-            event_type: obj["event_type"]
-                .as_str()
-                .unwrap_or("browser_visit")
+            event_type: limited(obj["event_type"].as_str().unwrap_or("browser_visit"), 64)
                 .to_owned(),
             browser: browser.to_owned(),
-            tab_id: obj["tab_id"].as_i64(),
-            window_id: obj["window_id"].as_i64(),
             domain: domain.to_owned(),
             title: if titles {
-                title.chars().take(256).collect()
+                limited(title, 256).to_owned()
             } else {
                 String::new()
             },
@@ -102,7 +120,7 @@ fn visits(
         });
     }
     if let Some(visit) = active {
-        append_visit(&mut result, visit, i64::MAX, segments);
+        append_visit(&mut result, visit, i64::MAX, segments, &window);
     }
     result
 }
@@ -113,9 +131,13 @@ fn append_visit(
     visit: Visit,
     boundary: i64,
     segments: &[CloudSegmentPayload],
+    window: &Range<i64>,
 ) {
-    let start = visit.start_utc_ms;
-    let end = visit.end_utc_ms.min(boundary);
+    let start = visit.start_utc_ms.max(window.start);
+    let end = visit.end_utc_ms.min(boundary).min(window.end);
+    if end <= start {
+        return;
+    }
     let first = segments.partition_point(|s| s.end_utc_ms <= start);
     for s in segments[first..]
         .iter()
@@ -148,37 +170,77 @@ fn append_visit(
     }
 }
 
-pub(super) async fn upload(
-    client: &reqwest::Client,
-    state: &DesktopState,
-    settings: &PrivacySettingsDto,
-    base: &str,
-    token: &str,
-    segments: &[CloudSegmentPayload],
-    since: Option<i64>,
-) -> Result<(), String> {
-    let now = dg_win::now_utc_and_mono().0.as_i64();
-    if state.darkroom_remaining_ms(now) > 0
-        || !segments
+fn browser_time(s: &CloudSegmentPayload) -> bool {
+    !s.is_idle
+        && !s.is_blacklisted
+        && ["msedge.exe", "chrome.exe", "ego.exe"]
             .iter()
-            .any(|s| matches!(s.app_name.as_str(), "msedge.exe" | "chrome.exe" | "ego.exe"))
+            .any(|name| s.app_name.eq_ignore_ascii_case(name))
+}
+
+// Read only the pending portion of this page. The lookback recovers the active
+// tab across an ACK or midnight, but never crosses the target's privacy boundary.
+fn raw_start(from: i64, floor: i64) -> i64 {
+    from.saturating_sub(HEARTBEAT_LIMIT_MS).max(floor)
+}
+
+pub(super) async fn upload(upload: &Upload<'_>, page: &Page, floor: i64) -> Result<(), String> {
+    let segments = &page.segments;
+    let mut from = page.browser_from;
+    while let Some(first) = segments
+        .iter()
+        .find(|s| s.end_utc_ms > from && browser_time(s))
     {
-        return Ok(());
+        from = from.max(first.start_utc_ms);
+        let boundary = from - from.rem_euclid(WINDOW_MS) + WINDOW_MS;
+        let to = segments
+            .iter()
+            .rev()
+            .find(|s| s.start_utc_ms < boundary && browser_time(s))
+            .map_or(first.end_utc_ms, |s| s.end_utc_ms)
+            .min(boundary);
+        let raw = upload
+            .state
+            .lock_storage()?
+            .query_raw_events_between(UtcMs(raw_start(from, floor)), UtcMs(to))
+            .map_err(|e| e.to_string())?;
+        let events = visits(
+            &raw,
+            segments,
+            &upload.rules,
+            upload.settings.cloud_include_titles,
+            from..to,
+        );
+        for batch in events.chunks(super::MAX_SEGMENTS_PER_BATCH) {
+            upload.check_settings()?;
+            if upload.state.blacklist.borrow().force_all {
+                // Leave the page pending instead of acknowledging unsent history.
+                return Err("暗室模式下已暂停网站同步".into());
+            }
+            send_visits(
+                upload.client,
+                upload.base,
+                upload.token,
+                &upload.settings.cloud_device_id,
+                batch,
+            )
+            .await?;
+        }
+        from = to;
     }
-    let mut rules = state.rules.clone();
-    rules.blacklist = settings.blacklist();
-    let first = segments.first().map_or(now, |s| s.start_utc_ms);
-    let from = since
-        .map_or(first, |t| {
-            first.max(t.saturating_sub(super::INCREMENTAL_OVERLAP_MS))
-        })
-        .saturating_sub(HEARTBEAT_LIMIT_MS);
-    let raw = state
-        .lock_storage()?
-        .query_raw_events_between(UtcMs(from), UtcMs(now + 1))
-        .map_err(|e| e.to_string())?;
-    let events = visits(&raw, segments, &rules, settings.cloud_include_titles);
-    send_visits(client, base, token, &settings.cloud_device_id, &events).await
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct VisitBatch<'a> {
+    device_id: &'a str,
+    events: &'a [Visit],
+}
+
+#[derive(Deserialize)]
+struct VisitAck {
+    ok: bool,
+    accepted: usize,
 }
 
 async fn send_visits(
@@ -188,17 +250,25 @@ async fn send_visits(
     device: &str,
     events: &[Visit],
 ) -> Result<(), String> {
-    for batch in events.chunks(200) {
-        let response = client
-            .post(format!("{base}/v1/browser/events"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({"device_id":device,"events":batch}))
-            .send()
-            .await
-            .map_err(|e| format!("网站同步失败 {e}"))?;
-        if !response.status().is_success() {
-            return Err(format!("网站同步 HTTP {}", response.status()));
-        }
+    let response = client
+        .post(format!("{base}/v1/browser/events"))
+        .bearer_auth(token)
+        .json(&VisitBatch {
+            device_id: device,
+            events,
+        })
+        .send()
+        .await
+        .map_err(|e| format!("网站同步失败 {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("网站同步 HTTP {}", response.status()));
+    }
+    let ack: VisitAck = response
+        .json()
+        .await
+        .map_err(|e| format!("网站同步确认失败 {e}"))?;
+    if !ack.ok || ack.accepted != events.len() {
+        return Err("云端未确认全部网站记录".into());
     }
     Ok(())
 }
@@ -247,12 +317,10 @@ mod tests {
             app_name: "chrome.exe".into(),
             title: String::new(),
             category: String::new(),
-            plan_id: String::new(),
-            plan_name: String::new(),
             is_idle: false,
             is_blacklisted: false,
         }];
-        let events = visits(&raw, &segments, &RulesConfig::default(), true);
+        let events = visits(&raw, &segments, &RulesConfig::default(), true, 0..i64::MAX);
         assert!(!events.is_empty());
         assert!(events.iter().all(|e| e.domain == "127.0.0.1"));
         let base = format!("http://127.0.0.1:{port}");
@@ -293,15 +361,13 @@ mod tests {
             app_name: "chrome.exe".into(),
             title: String::new(),
             category: String::new(),
-            plan_id: String::new(),
-            plan_name: String::new(),
             is_idle: false,
             is_blacklisted: false,
         }
     }
 
     fn intervals(raw: &[RawEvent], segments: &[CloudSegmentPayload]) -> Vec<(i64, i64)> {
-        visits(raw, segments, &RulesConfig::default(), true)
+        visits(raw, segments, &RulesConfig::default(), true, 0..i64::MAX)
             .into_iter()
             .map(|v| (v.start_utc_ms, v.end_utc_ms))
             .collect()
@@ -393,17 +459,73 @@ mod tests {
 
     #[test]
     fn minute_heartbeats_merge_without_double_counting() {
+        let mut legacy = native(0, "chrome.exe");
+        legacy.metadata_json = Some(Redacted::new(
+            serde_json::json!({
+                "source":"browser_ext", "event_type":"tab_activated", "sync_site":true,
+                "url":"https://example.org", "media_playing":true,
+                "tab_id":1, "window_id":2, "reported_at_utc_ms":4321,
+            })
+            .to_string(),
+        ));
         let raw = [
-            tab(0, "tab_activated"),
+            legacy,
             tab(60_000, "foreground_check"),
             tab(123_000, "foreground_check"),
         ];
-        let out = visits(&raw, &[segment(0, 180_000)], &RulesConfig::default(), true);
+        let out = visits(
+            &raw,
+            &[segment(0, 180_000)],
+            &RulesConfig::default(),
+            true,
+            0..i64::MAX,
+        );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].event_type, "tab_activated");
         assert_eq!((out[0].start_utc_ms, out[0].end_utc_ms), (0, 180_000));
+        let payload = serde_json::to_value(&out[0]).unwrap();
+        for key in ["tab_id", "window_id", "reported_at_utc_ms"] {
+            assert!(payload.get(key).is_none());
+        }
     }
 
+    #[test]
+    fn pending_browser_time_uses_lookback_but_never_pre_target_context() {
+        let records = [tab(1000, "navigation"), tab(6000, "foreground_check")];
+        let segments = [segment(0, 10_000)];
+        let pending = |floor| {
+            let first = records.partition_point(|r| r.utc_ms.0 < raw_start(5_000, floor));
+            visits(
+                &records[first..],
+                &segments,
+                &RulesConfig::default(),
+                true,
+                5_000..8_000,
+            )
+            .into_iter()
+            .map(|v| (v.start_utc_ms, v.end_utc_ms))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(pending(0), [(5_000, 8_000)]);
+        assert_eq!(pending(5_000), [(6_000, 8_000)]);
+    }
+
+    #[test]
+    fn invalid_intranet_host_does_not_block_later_visits() {
+        let mut invalid = tab(1_000, "navigation");
+        invalid.metadata_json = Some(Redacted::new(
+            serde_json::json!({
+                "source":"browser_ext", "sync_site":true, "url":"https://my_server.local/"
+            })
+            .to_string(),
+        ));
+        let records = [invalid, tab(6_000, "navigation")];
+        assert_eq!(
+            intervals(&records, &[segment(1000, 10_000)]),
+            [(6_000, 10_000)]
+        );
+        assert!(valid_domain("[::1]"));
+    }
     #[test]
     fn site_intervals_require_consent_and_active_time() {
         let mut segments = [
@@ -418,7 +540,7 @@ mod tests {
         segments[3].app_name = "msedge.exe".into();
         let raw = [tab(1000, "navigation")];
         assert_eq!(intervals(&raw, &segments), [(2000, 3000), (6000, 7000)]);
-        let out = visits(&raw, &segments, &RulesConfig::default(), false);
+        let out = visits(&raw, &segments, &RulesConfig::default(), false, 0..i64::MAX);
         assert_eq!(out[0].domain, "example.org");
         assert!(out[0].title.is_empty() && out[0].media_playing);
     }

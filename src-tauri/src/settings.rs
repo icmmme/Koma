@@ -38,32 +38,21 @@ pub fn default_cloud_device_id() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrivacySettingsDto {
-    pub outbound_level: String,
     pub blacklist_processes: Vec<String>,
     pub blacklist_keywords: Vec<String>,
-    pub text_model_base_url: String,
-    pub text_model_name: String,
-    pub vision_model_base_url: String,
-    pub vision_model_name: String,
     pub retention_days: u32,
     #[serde(default = "default_idle_timeout_minutes")]
     pub idle_timeout_minutes: u32,
     #[serde(default)]
     pub launch_at_startup: bool,
-    #[serde(default = "default_true")]
-    pub ai_descriptions_enabled: bool,
-    #[serde(default)]
-    pub has_text_api_key: bool,
-    #[serde(default)]
-    pub text_api_key_hint: String,
-    #[serde(default)]
-    pub has_vision_api_key: bool,
-    #[serde(default)]
-    pub vision_api_key_hint: String,
     #[serde(default)]
     pub cloud_sync_enabled: bool,
     #[serde(default)]
     pub cloud_sync_url: String,
+    #[serde(default)]
+    pub cloud_sync_since_ms: i64,
+    #[serde(skip)]
+    pub(crate) cloud_key_id: Option<u64>,
     #[serde(default = "default_cloud_device_id")]
     pub cloud_device_id: String,
     #[serde(default = "default_cloud_device_name")]
@@ -79,7 +68,6 @@ pub struct PrivacySettingsDto {
 impl Default for PrivacySettingsDto {
     fn default() -> Self {
         Self {
-            outbound_level: "local_only".to_string(),
             blacklist_processes: vec![
                 "keepassxc.exe".to_string(),
                 "1password.exe".to_string(),
@@ -91,20 +79,13 @@ impl Default for PrivacySettingsDto {
                 "隐身".to_string(),
                 "网上银行".to_string(),
             ],
-            text_model_base_url: String::new(),
-            text_model_name: String::new(),
-            vision_model_base_url: String::new(),
-            vision_model_name: String::new(),
             retention_days: 30,
             idle_timeout_minutes: 5,
             launch_at_startup: false,
-            ai_descriptions_enabled: true,
-            has_text_api_key: false,
-            text_api_key_hint: String::new(),
-            has_vision_api_key: false,
-            vision_api_key_hint: String::new(),
             cloud_sync_enabled: false,
             cloud_sync_url: String::new(),
+            cloud_sync_since_ms: 0,
+            cloud_key_id: None,
             cloud_device_id: default_cloud_device_id(),
             cloud_device_name: default_cloud_device_name(),
             cloud_include_titles: true,
@@ -124,26 +105,11 @@ impl PrivacySettingsDto {
     }
 
     pub fn apply_patch(&mut self, partial: PrivacySettingsPatch) {
-        if let Some(v) = partial.outbound_level {
-            self.outbound_level = v;
-        }
         if let Some(v) = partial.blacklist_processes {
             self.blacklist_processes = v;
         }
         if let Some(v) = partial.blacklist_keywords {
             self.blacklist_keywords = v;
-        }
-        if let Some(v) = partial.text_model_base_url {
-            self.text_model_base_url = v;
-        }
-        if let Some(v) = partial.text_model_name {
-            self.text_model_name = v;
-        }
-        if let Some(v) = partial.vision_model_base_url {
-            self.vision_model_base_url = v;
-        }
-        if let Some(v) = partial.vision_model_name {
-            self.vision_model_name = v;
         }
         if let Some(v) = partial.retention_days {
             self.retention_days = v;
@@ -153,9 +119,6 @@ impl PrivacySettingsDto {
         }
         if let Some(v) = partial.launch_at_startup {
             self.launch_at_startup = v;
-        }
-        if let Some(v) = partial.ai_descriptions_enabled {
-            self.ai_descriptions_enabled = v;
         }
         if let Some(v) = partial.cloud_sync_enabled {
             self.cloud_sync_enabled = v;
@@ -178,19 +141,14 @@ impl PrivacySettingsDto {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 pub struct PrivacySettingsPatch {
-    pub outbound_level: Option<String>,
+    pub cloud_sync_token: Option<String>,
     pub blacklist_processes: Option<Vec<String>>,
     pub blacklist_keywords: Option<Vec<String>>,
-    pub text_model_base_url: Option<String>,
-    pub text_model_name: Option<String>,
-    pub vision_model_base_url: Option<String>,
-    pub vision_model_name: Option<String>,
     pub retention_days: Option<u32>,
     pub idle_timeout_minutes: Option<u32>,
     pub launch_at_startup: Option<bool>,
-    pub ai_descriptions_enabled: Option<bool>,
     pub cloud_sync_enabled: Option<bool>,
     pub cloud_sync_url: Option<String>,
     pub cloud_device_id: Option<String>,
@@ -201,24 +159,21 @@ pub struct PrivacySettingsPatch {
 /// Persisted subset of settings stored in `settings.json` (never contains API keys or tokens).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSettings {
-    outbound_level: String,
     blacklist_processes: Vec<String>,
     blacklist_keywords: Vec<String>,
-    text_model_base_url: String,
-    text_model_name: String,
-    vision_model_base_url: String,
-    vision_model_name: String,
     retention_days: u32,
     #[serde(default = "default_idle_timeout_minutes")]
     idle_timeout_minutes: u32,
     #[serde(default)]
     launch_at_startup: bool,
-    #[serde(default = "default_true")]
-    ai_descriptions_enabled: bool,
     #[serde(default)]
     cloud_sync_enabled: bool,
     #[serde(default)]
     cloud_sync_url: String,
+    #[serde(default)]
+    cloud_sync_since_ms: i64,
+    #[serde(default)]
+    cloud_key_id: Option<u64>,
     #[serde(default = "default_cloud_device_id")]
     cloud_device_id: String,
     #[serde(default = "default_cloud_device_name")]
@@ -230,19 +185,15 @@ struct PersistedSettings {
 impl From<&PrivacySettingsDto> for PersistedSettings {
     fn from(dto: &PrivacySettingsDto) -> Self {
         Self {
-            outbound_level: dto.outbound_level.clone(),
             blacklist_processes: dto.blacklist_processes.clone(),
             blacklist_keywords: dto.blacklist_keywords.clone(),
-            text_model_base_url: dto.text_model_base_url.clone(),
-            text_model_name: dto.text_model_name.clone(),
-            vision_model_base_url: dto.vision_model_base_url.clone(),
-            vision_model_name: dto.vision_model_name.clone(),
             retention_days: dto.retention_days,
             idle_timeout_minutes: dto.idle_timeout_minutes,
             launch_at_startup: dto.launch_at_startup,
-            ai_descriptions_enabled: dto.ai_descriptions_enabled,
             cloud_sync_enabled: dto.cloud_sync_enabled,
             cloud_sync_url: dto.cloud_sync_url.clone(),
+            cloud_sync_since_ms: dto.cloud_sync_since_ms,
+            cloud_key_id: dto.cloud_key_id,
             cloud_device_id: dto.cloud_device_id.clone(),
             cloud_device_name: dto.cloud_device_name.clone(),
             cloud_include_titles: dto.cloud_include_titles,
@@ -285,8 +236,8 @@ pub fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn mask_api_key(key: &str) -> String {
-    let trimmed = key.trim();
+fn mask_secret(secret: &str) -> String {
+    let trimmed = secret.trim();
     if trimmed.is_empty() {
         return String::new();
     }
@@ -299,77 +250,11 @@ pub fn mask_api_key(key: &str) -> String {
     }
 }
 
-pub fn api_key_file_path(dir: &Path, kind: &str) -> Result<PathBuf, String> {
-    match kind {
-        "text" => Ok(dir.join("text_api_key.dpapi")),
-        "vision" => Ok(dir.join("vision_api_key.dpapi")),
-        "cloud_sync" => Ok(dir.join("cloud_sync_token.dpapi")),
-        _ => Err(format!("unsupported api key kind: {kind}")),
-    }
-}
-
-pub fn save_dpapi_api_key(dir: &Path, kind: &str, api_key: &str) -> Result<(bool, String), String> {
-    let path = api_key_file_path(dir, kind)?;
-    let trimmed = api_key.trim();
-    if trimmed.is_empty() {
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| format!("remove api key file: {e}"))?;
-        }
-        return Ok((false, String::new()));
-    }
-    let cipher = dg_win::dpapi::protect_bytes(trimmed.as_bytes())
-        .map_err(|e| format!("protect api key failed: {e}"))?;
-    atomic_write_file(&path, &cipher)?;
-    Ok((true, mask_api_key(trimmed)))
-}
-
-pub fn load_dpapi_api_key(dir: &Path, kind: &str) -> Result<Option<String>, String> {
-    let path = api_key_file_path(dir, kind)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let cipher = std::fs::read(&path).map_err(|e| format!("read api key file: {e}"))?;
-    if cipher.is_empty() {
-        return Ok(None);
-    }
-    let plain = dg_win::dpapi::unprotect_bytes(&cipher)
-        .map_err(|e| format!("unprotect api key failed: {e}"))?;
-    let key = String::from_utf8(plain)
-        .map_err(|e| format!("api key utf8 decode failed: {e}"))?
-        .trim()
-        .to_string();
-    if key.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(key))
-    }
-}
-
-pub fn refresh_api_key_hints(dir: &Path, settings: &mut PrivacySettingsDto) {
-    match load_dpapi_api_key(dir, "text") {
-        Ok(Some(key)) => {
-            settings.has_text_api_key = true;
-            settings.text_api_key_hint = mask_api_key(&key);
-        }
-        _ => {
-            settings.has_text_api_key = false;
-            settings.text_api_key_hint.clear();
-        }
-    }
-    match load_dpapi_api_key(dir, "vision") {
-        Ok(Some(key)) => {
-            settings.has_vision_api_key = true;
-            settings.vision_api_key_hint = mask_api_key(&key);
-        }
-        _ => {
-            settings.has_vision_api_key = false;
-            settings.vision_api_key_hint.clear();
-        }
-    }
-    match load_dpapi_api_key(dir, "cloud_sync") {
+fn refresh_cloud_token_hint(dir: &Path, settings: &mut PrivacySettingsDto) {
+    match settings.cloud_token(dir) {
         Ok(Some(key)) => {
             settings.has_cloud_sync_token = true;
-            settings.cloud_sync_token_hint = mask_api_key(&key);
+            settings.cloud_sync_token_hint = mask_secret(&key);
         }
         _ => {
             settings.has_cloud_sync_token = false;
@@ -378,28 +263,122 @@ pub fn refresh_api_key_hints(dir: &Path, settings: &mut PrivacySettingsDto) {
     }
 }
 
+impl PrivacySettingsDto {
+    fn token_path(&self, dir: &Path) -> Option<PathBuf> {
+        if self.cloud_sync_url.is_empty() {
+            return None;
+        }
+        match self.cloud_key_id {
+            Some(id) => Some(dir.join(format!("cloud-{id:016x}.dpapi"))),
+            None if self.cloud_sync_since_ms == 0 => Some(dir.join("cloud_sync_token.dpapi")),
+            None => None,
+        }
+    }
+
+    pub fn cloud_token(&self, dir: &Path) -> Result<Option<String>, String> {
+        let Some(path) = self.token_path(dir) else {
+            return Ok(None);
+        };
+        let cipher = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let bytes = dg_win::dpapi::unprotect_bytes(&cipher).map_err(|e| e.to_string())?;
+        if self.cloud_key_id.is_none() {
+            return String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|e| e.to_string());
+        }
+        let (url, device, token): (String, String, String) =
+            serde_json::from_slice(&bytes).map_err(|_| "无法读取同步配置")?;
+        if url != self.cloud_sync_url || device != self.cloud_device_id {
+            return Err("同步地址或设备已变更，请重新填写密钥".into());
+        }
+        Ok(Some(token))
+    }
+
+    // Stage a fresh DPAPI file before publishing the settings pointer. Readers hold
+    // the same settings lock through credential resolution, never across network I/O.
+    pub fn commit_patch(
+        &self,
+        path: &Path,
+        mut patch: PrivacySettingsPatch,
+    ) -> Result<Self, String> {
+        let dir = path.parent().ok_or("无效的设置目录")?;
+        let mut next = self.clone();
+        let token = patch.cloud_sync_token.take().unwrap_or_default();
+        let token = token.trim();
+        let configuring = patch.cloud_sync_url.is_some()
+            || patch.cloud_device_id.is_some()
+            || patch.cloud_sync_enabled.is_some()
+            || !token.is_empty();
+        next.apply_patch(patch);
+        if configuring {
+            let normalize = crate::cloud_sync::normalize_base_url;
+            if !next.cloud_sync_url.trim().is_empty()
+                || next.cloud_sync_enabled
+                || !token.is_empty()
+            {
+                next.cloud_sync_url = normalize(&next.cloud_sync_url)?;
+            } else {
+                next.cloud_sync_url.clear();
+            }
+            let changed = normalize(&self.cloud_sync_url)
+                .unwrap_or_else(|_| self.cloud_sync_url.clone())
+                != next.cloud_sync_url
+                || self.cloud_device_id != next.cloud_device_id;
+            if changed {
+                next.cloud_key_id = None;
+                next.cloud_sync_since_ms =
+                    if self.cloud_sync_url.is_empty() && self.cloud_sync_since_ms == 0 {
+                        crate::time::midnight(chrono::Local::now().date_naive())?.0
+                    } else {
+                        dg_win::now_utc_and_mono().0 .0
+                    };
+            }
+            if !token.is_empty() {
+                let mut id = [0; 8];
+                getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+                next.cloud_key_id = Some(u64::from_le_bytes(id));
+                let payload =
+                    serde_json::to_vec(&(&next.cloud_sync_url, &next.cloud_device_id, token))
+                        .map_err(|e| e.to_string())?;
+                let cipher = dg_win::dpapi::protect_bytes(&payload).map_err(|e| e.to_string())?;
+                atomic_write_file(&next.token_path(dir).ok_or("缺少同步地址")?, &cipher)?;
+            }
+        }
+        let old_path = self.token_path(dir);
+        let new_path = next.token_path(dir);
+        refresh_cloud_token_hint(dir, &mut next);
+        let result = if configuring && next.cloud_sync_enabled && !next.has_cloud_sync_token {
+            Err("启用同步或切换服务时需要填写对应的上报密钥".to_string())
+        } else {
+            save_settings_file(path, &next)
+        };
+        if new_path != old_path {
+            if let Some(unused) = if result.is_ok() { old_path } else { new_path } {
+                let _ = std::fs::remove_file(unused);
+            }
+        }
+        result.map(|()| next)
+    }
+}
+
 pub fn load_settings_file(path: &Path) -> PrivacySettingsDto {
     let mut dto = std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<PersistedSettings>(&raw).ok())
         .map(|p| PrivacySettingsDto {
-            outbound_level: p.outbound_level,
             blacklist_processes: p.blacklist_processes,
             blacklist_keywords: p.blacklist_keywords,
-            text_model_base_url: p.text_model_base_url,
-            text_model_name: p.text_model_name,
-            vision_model_base_url: p.vision_model_base_url,
-            vision_model_name: p.vision_model_name,
             retention_days: p.retention_days,
             idle_timeout_minutes: p.idle_timeout_minutes,
             launch_at_startup: p.launch_at_startup,
-            ai_descriptions_enabled: p.ai_descriptions_enabled,
-            has_text_api_key: false,
-            text_api_key_hint: String::new(),
-            has_vision_api_key: false,
-            vision_api_key_hint: String::new(),
             cloud_sync_enabled: p.cloud_sync_enabled,
             cloud_sync_url: p.cloud_sync_url,
+            cloud_sync_since_ms: p.cloud_sync_since_ms,
+            cloud_key_id: p.cloud_key_id,
             cloud_device_id: if p.cloud_device_id.trim().is_empty() {
                 default_cloud_device_id()
             } else {
@@ -417,7 +396,7 @@ pub fn load_settings_file(path: &Path) -> PrivacySettingsDto {
         .unwrap_or_default();
 
     if let Some(dir) = path.parent() {
-        refresh_api_key_hints(dir, &mut dto);
+        refresh_cloud_token_hint(dir, &mut dto);
     }
     dto
 }

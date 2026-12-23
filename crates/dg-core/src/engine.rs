@@ -8,25 +8,32 @@ use crate::time::{MonoMs, UtcMs};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone)]
-struct ActiveSegment {
-    start_utc_ms: UtcMs,
-    start_mono_ms: MonoMs,
-    process_name: Option<String>,
-    title: Option<Redacted<String>>,
-    category: String,
-    rule_id: Option<String>,
-    is_blacklisted: bool,
-    is_idle: bool,
+impl Segment {
+    /// Apply current privacy settings to an open or interrupted activity. Once
+    /// redacted, it must remain protected even if the user removes the rule.
+    pub fn apply_blacklist(&mut self, rules: &RulesConfig) {
+        if !self.is_idle
+            && (self.is_blacklisted
+                || rules.is_blacklisted(
+                    self.process_name.as_deref(),
+                    self.title.as_ref().map_or("", |t| t.expose().as_str()),
+                ))
+        {
+            self.process_name = None;
+            self.title = None;
+            self.rule_id = None;
+            self.is_blacklisted = true;
+            self.category = CATEGORY_BLACKLISTED.into();
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct CoreEngine {
     rules: RulesConfig,
     idle_sm: IdleStateMachine,
-    active_segment: Option<ActiveSegment>,
+    active_segment: Option<Segment>,
     last_mono: Option<MonoMs>,
-    last_heartbeat: Option<(UtcMs, MonoMs)>,
     is_locked: bool,
     last_foreground: Option<(Option<String>, Option<Redacted<String>>, bool)>,
 }
@@ -40,7 +47,6 @@ impl CoreEngine {
             idle_sm,
             active_segment: None,
             last_mono: None,
-            last_heartbeat: None,
             is_locked: false,
             last_foreground: None,
         }
@@ -51,9 +57,19 @@ impl CoreEngine {
         &self.rules
     }
 
+    /// The open interval ends at the last trusted observation, including input
+    /// ticks. Its duration may still be zero just after a foreground change.
+    #[must_use]
+    pub fn active_segment(&self) -> Option<&Segment> {
+        self.active_segment.as_ref()
+    }
+
     /// A newly protected foreground may already be buffered when settings change.
     pub fn update_blacklist(&mut self, blacklist: crate::rules::BlacklistSettings) {
         self.rules.blacklist = blacklist;
+        if let Some(active) = &mut self.active_segment {
+            active.apply_blacklist(&self.rules);
+        }
         if let Some((process, title, protected)) = &mut self.last_foreground {
             if *protected
                 || self.rules.is_blacklisted(
@@ -64,13 +80,6 @@ impl CoreEngine {
                 *process = None;
                 *title = None;
                 *protected = true;
-                if let Some(active) = self.active_segment.as_mut().filter(|s| !s.is_idle) {
-                    active.process_name = None;
-                    active.title = None;
-                    active.rule_id = None;
-                    active.is_blacklisted = true;
-                    active.category = CATEGORY_BLACKLISTED.into();
-                }
             }
         }
     }
@@ -84,31 +93,22 @@ impl CoreEngine {
         clamped
     }
 
-    fn close_active(&mut self, end_utc_ms: UtcMs, end_mono_ms: MonoMs) -> Option<Segment> {
-        let active = self.active_segment.take()?;
-        let duration_ms = MonoMs::saturating_duration_ms(active.start_mono_ms, end_mono_ms);
-        if duration_ms == 0 {
-            return None;
+    fn record_heartbeat(&mut self, utc_ms: UtcMs, mono_ms: MonoMs) {
+        if let Some(active) = &mut self.active_segment {
+            active.end_utc_ms = utc_ms;
+            active.end_mono_ms = mono_ms;
         }
-        Some(Segment {
-            start_utc_ms: active.start_utc_ms,
-            end_utc_ms,
-            start_mono_ms: active.start_mono_ms,
-            end_mono_ms,
-            process_name: active.process_name,
-            title: active.title,
-            category: active.category,
-            rule_id: active.rule_id,
-            is_blacklisted: active.is_blacklisted,
-            is_idle: active.is_idle,
-        })
     }
 
-    /// Recover any unclosed segment upon crash/restart by closing it at the last known heartbeat.
+    fn close_active(&mut self, end_utc_ms: UtcMs, end_mono_ms: MonoMs) -> Option<Segment> {
+        self.record_heartbeat(end_utc_ms, end_mono_ms);
+        self.recover_unclosed_at_last_heartbeat()
+    }
+
+    /// Close an interrupted interval without attributing the gap before restart.
     #[must_use]
     pub fn recover_unclosed_at_last_heartbeat(&mut self) -> Option<Segment> {
-        let (hb_utc, hb_mono) = self.last_heartbeat?;
-        self.close_active(hb_utc, hb_mono)
+        self.active_segment.take().filter(|s| s.duration_ms() > 0)
     }
 
     pub fn handle_signal(&mut self, signal: SystemSignal) -> Vec<SideEffect> {
@@ -123,7 +123,7 @@ impl CoreEngine {
                 metadata_json,
             } => {
                 let mono_ms = self.clamp_mono(mono_ms);
-                self.last_heartbeat = Some((utc_ms, mono_ms));
+                self.record_heartbeat(utc_ms, mono_ms);
 
                 // Blacklist interception happens BEFORE creating any downstream event or segment.
                 let is_blacklisted = self
@@ -177,7 +177,7 @@ impl CoreEngine {
             }
             SystemSignal::Heartbeat { utc_ms, mono_ms } => {
                 let mono_ms = self.clamp_mono(mono_ms);
-                self.last_heartbeat = Some((utc_ms, mono_ms));
+                self.record_heartbeat(utc_ms, mono_ms);
                 effects.push(SideEffect::PersistRawEvent(RawEvent {
                     utc_ms,
                     mono_ms,
@@ -194,7 +194,7 @@ impl CoreEngine {
                 last_input_tick_ms,
             } => {
                 let mono_ms = self.clamp_mono(mono_ms);
-                self.last_heartbeat = Some((utc_ms, mono_ms));
+                self.record_heartbeat(utc_ms, mono_ms);
                 let is_reading = self.is_current_reading_app();
                 let transition =
                     self.idle_sm
@@ -212,6 +212,11 @@ impl CoreEngine {
                 screen_changed,
                 is_reading_app,
             } => {
+                // Probe replies can arrive after a newer tick. They classify an
+                // observation, but cannot extend it or move its boundary back.
+                let (utc_ms, mono_ms) = self
+                    .active_segment()
+                    .map_or((utc_ms, mono_ms), |s| (s.end_utc_ms, s.end_mono_ms));
                 let mono_ms = self.clamp_mono(mono_ms);
                 let transition = self.idle_sm.on_context_result(
                     mono_ms,
@@ -242,7 +247,7 @@ impl CoreEngine {
             SystemSignal::SessionUnlocked { utc_ms, mono_ms } => {
                 let mono_ms = self.clamp_mono(mono_ms);
                 self.is_locked = false;
-                self.last_heartbeat = Some((utc_ms, mono_ms));
+                self.record_heartbeat(utc_ms, mono_ms);
                 self.idle_sm.reset_on_unlock(mono_ms);
                 effects.push(SideEffect::PersistRawEvent(RawEvent {
                     utc_ms,
@@ -306,9 +311,11 @@ impl CoreEngine {
                     if let Some(closed) = self.close_active(utc_ms, mono_ms) {
                         effects.push(SideEffect::PersistSegment(closed));
                     }
-                    self.active_segment = Some(ActiveSegment {
+                    self.active_segment = Some(Segment {
                         start_utc_ms: utc_ms,
                         start_mono_ms: mono_ms,
+                        end_utc_ms: utc_ms,
+                        end_mono_ms: mono_ms,
                         process_name: None,
                         title: None,
                         category: CATEGORY_POSSIBLE_IDLE.to_string(),
@@ -356,9 +363,11 @@ impl CoreEngine {
             }
         };
 
-        self.active_segment = Some(ActiveSegment {
+        self.active_segment = Some(Segment {
             start_utc_ms: utc_ms,
             start_mono_ms: mono_ms,
+            end_utc_ms: utc_ms,
+            end_mono_ms: mono_ms,
             process_name,
             title,
             category,
@@ -371,7 +380,6 @@ impl CoreEngine {
     fn reset_for_reboot(&mut self) {
         self.active_segment = None;
         self.last_mono = None;
-        self.last_heartbeat = None;
         self.is_locked = false;
         self.last_foreground = None;
     }
@@ -404,24 +412,19 @@ pub fn replay_raw_events(events: &[RawEvent], rules: RulesConfig) -> Vec<Segment
             RawEventKind::ForegroundChanged => {
                 if ev.is_blacklisted {
                     let mono_ms = engine.clamp_mono(ev.mono_ms);
-                    engine.last_heartbeat = Some((ev.utc_ms, mono_ms));
-                    engine.last_foreground = Some((ev.process_name.clone(), None, true));
+                    engine.record_heartbeat(ev.utc_ms, mono_ms);
+                    engine.last_foreground = Some((None, None, true));
                     let mut out = Vec::new();
                     if !engine.is_locked && engine.idle_sm.level() != IdleLevel::PossibleIdle {
-                        let already_same = engine.active_segment.as_ref().is_some_and(|s| {
-                            !s.is_idle && s.is_blacklisted && s.process_name == ev.process_name
-                        });
+                        let already_same = engine
+                            .active_segment
+                            .as_ref()
+                            .is_some_and(|s| !s.is_idle && s.is_blacklisted);
                         if !already_same {
                             if let Some(closed) = engine.close_active(ev.utc_ms, mono_ms) {
                                 out.push(SideEffect::PersistSegment(closed));
                             }
-                            engine.open_foreground_segment(
-                                ev.utc_ms,
-                                mono_ms,
-                                ev.process_name.clone(),
-                                None,
-                                true,
-                            );
+                            engine.open_foreground_segment(ev.utc_ms, mono_ms, None, None, true);
                         }
                     }
                     out
@@ -690,6 +693,41 @@ mod tests {
             s2.total_ms
         );
         assert_eq!(s2.by_category.values().sum::<u64>(), s2.total_ms);
+    }
+
+    #[test]
+    fn delayed_media_probe_resumes_at_latest_tick_without_overlapping_idle() {
+        let mut engine = CoreEngine::new(RulesConfig::default());
+        engine.handle_signal(SystemSignal::ForegroundChanged {
+            utc_ms: UtcMs(0),
+            mono_ms: MonoMs(0),
+            process_name: Some("player.exe".into()),
+            title: Redacted::new("movie".into()),
+            metadata_json: None,
+        });
+        for ms in [1_000, 121_000, 301_000, 302_000] {
+            engine.handle_signal(SystemSignal::InputTick {
+                utc_ms: UtcMs(ms as i64),
+                mono_ms: MonoMs(ms),
+                last_input_tick_ms: 1,
+            });
+        }
+        let effects = engine.handle_signal(SystemSignal::IdleContextResult {
+            utc_ms: UtcMs(121_000),
+            mono_ms: MonoMs(121_000),
+            has_audio: true,
+            screen_changed: false,
+            is_reading_app: false,
+        });
+        let segments = collect_segments(&effects);
+        assert_eq!(segments.len(), 1);
+        assert!(segments[0].is_idle);
+        assert_eq!(segments[0].end_utc_ms, UtcMs(302_000));
+        assert_eq!(segments[0].duration_ms(), 1_000);
+        assert!(engine.active_segment().is_some_and(|s| {
+            !s.is_idle && s.start_utc_ms == UtcMs(302_000) && s.duration_ms() == 0
+        }));
+        assert!(engine.recover_unclosed_at_last_heartbeat().is_none());
     }
 
     #[test]

@@ -1,22 +1,23 @@
 use crate::foreground::read_foreground_snapshot;
 use crate::input::{now_utc_and_mono, read_last_input_tick_ms};
 use dg_core::SystemSignal;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::mpsc;
-use tracing::{debug, warn};
+use tracing::debug;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetMessageW, PostThreadMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, MSG,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+    GetMessageW, PeekMessageW, PostThreadMessageW, EVENT_OBJECT_NAMECHANGE,
+    EVENT_SYSTEM_FOREGROUND, MSG, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_QUIT,
 };
 
-static HOOK_NOTIFY_TX: OnceLock<std_mpsc::SyncSender<()>> = OnceLock::new();
+static HOOK_NOTIFY_TX: Mutex<Option<std_mpsc::SyncSender<()>>> = Mutex::new(None);
 
 #[derive(Debug, Error)]
 pub enum WinCollectorError {
@@ -24,42 +25,42 @@ pub enum WinCollectorError {
     AlreadyRunning,
     #[error("failed to register SetWinEventHook")]
     HookRegistrationFailed,
+    #[error("failed to start collector thread: {0}")]
+    ThreadStart(#[from] std::io::Error),
 }
 
 /// Handle to stop the background Windows collector cleanly.
 pub struct CollectorHandle {
     stop_flag: Arc<AtomicBool>,
-    hook_thread_id: Arc<AtomicU32>,
+    hook_thread_id: Option<u32>,
     hook_thread: Option<JoinHandle<()>>,
     sampler_thread: Option<JoinHandle<()>>,
 }
 
 impl CollectorHandle {
-    pub fn shutdown(mut self) {
-        self.stop_internal();
-    }
-
-    #[allow(unsafe_code)]
-    fn stop_internal(&mut self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-        let tid = self.hook_thread_id.load(Ordering::SeqCst);
-        if tid != 0 {
-            // SAFETY: `tid` is the Win32 thread ID of our message-pump thread and
-            // `PostThreadMessageW(..., WM_QUIT, ...)` cleanly terminates `GetMessageW`.
-            let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
-        }
-        if let Some(h) = self.hook_thread.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.sampler_thread.take() {
-            let _ = h.join();
-        }
+    pub fn shutdown(self) {
+        drop(self);
     }
 }
 
 impl Drop for CollectorHandle {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
-        self.stop_internal();
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(tid) = self.hook_thread_id {
+            // SAFETY: the hook thread created its message queue before sending its ID.
+            let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+        if let Some(hook) = self.hook_thread.take() {
+            let _ = hook.join();
+        }
+        // Disconnect recv_timeout and interrupt a send waiting for channel capacity.
+        let mut slot = HOOK_NOTIFY_TX.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+        if let Some(sampler) = self.sampler_thread.take() {
+            sampler.thread().unpark();
+            let _ = sampler.join();
+        }
     }
 }
 
@@ -72,23 +73,31 @@ impl WinCollector {
         signal_tx: mpsc::Sender<SystemSignal>,
     ) -> Result<CollectorHandle, WinCollectorError> {
         let (notify_tx, notify_rx) = std_mpsc::sync_channel::<()>(1);
-        HOOK_NOTIFY_TX
-            .set(notify_tx)
-            .map_err(|_| WinCollectorError::AlreadyRunning)?;
-
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let hook_thread_id = Arc::new(AtomicU32::new(0));
-
-        let hook_stop = Arc::clone(&stop_flag);
-        let hook_tid_ref = Arc::clone(&hook_thread_id);
-        let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<(), WinCollectorError>>(1);
+        {
+            let mut slot = HOOK_NOTIFY_TX.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_some() {
+                return Err(WinCollectorError::AlreadyRunning);
+            }
+            *slot = Some(notify_tx);
+        }
+        // From here on, any startup error drops the handle and joins all threads
+        // that have started, so a later start can install a fresh hook.
+        let mut handle = CollectorHandle {
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            hook_thread_id: None,
+            hook_thread: None,
+            sampler_thread: None,
+        };
+        let hook_stop = Arc::clone(&handle.stop_flag);
+        let (ready_tx, ready_rx) = std_mpsc::sync_channel(1);
 
         let hook_thread = thread::Builder::new()
             .name("dg-win-hook".to_string())
             .spawn(move || {
-                // SAFETY: `GetCurrentThreadId` returns the calling thread's Win32 ID.
-                let tid = unsafe { GetCurrentThreadId() };
-                hook_tid_ref.store(tid, Ordering::SeqCst);
+                let mut msg = MSG::default();
+                // SAFETY: the stack MSG is writable. Force creation of the thread
+                // message queue so an immediate shutdown cannot miss WM_QUIT.
+                let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
 
                 // SAFETY: Out-of-context WinEventHook runs on this dedicated message loop thread.
                 // `win_event_proc` only triggers a non-blocking `try_send(())`.
@@ -129,10 +138,10 @@ impl WinCollector {
                     return;
                 }
 
-                let _ = ready_tx.send(Ok(()));
+                // SAFETY: GetCurrentThreadId returns the calling thread's Win32 ID.
+                let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
 
-                let mut msg = MSG::default();
-                while !hook_stop.load(Ordering::SeqCst) {
+                while !hook_stop.load(Ordering::Acquire) {
                     // SAFETY: `msg` is a valid stack `MSG`; `GetMessageW` returns 0 on `WM_QUIT` or -1 on error.
                     let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
                     if ret.0 <= 0 {
@@ -144,127 +153,150 @@ impl WinCollector {
                 let _ = unsafe { UnhookWinEvent(hook_fg) };
                 // SAFETY: Same as above.
                 let _ = unsafe { UnhookWinEvent(hook_name) };
-            })
-            .map_err(|_| WinCollectorError::HookRegistrationFailed)?;
+            })?;
+        handle.hook_thread = Some(hook_thread);
+        handle.hook_thread_id = Some(
+            ready_rx
+                .recv()
+                .map_err(|_| WinCollectorError::HookRegistrationFailed)??,
+        );
 
-        match ready_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                stop_flag.store(true, Ordering::SeqCst);
-                let _ = hook_thread.join();
-                return Err(err);
-            }
-            Err(_) => {
-                stop_flag.store(true, Ordering::SeqCst);
-                let _ = hook_thread.join();
-                return Err(WinCollectorError::HookRegistrationFailed);
-            }
-        }
-
-        let sampler_stop = Arc::clone(&stop_flag);
-        let sampler_thread = thread::Builder::new()
-            .name("dg-win-sampler".to_string())
-            .spawn(move || {
-                run_sampler_loop(sampler_stop, notify_rx, signal_tx);
-            })
-            .ok();
-
-        Ok(CollectorHandle {
-            stop_flag,
-            hook_thread_id,
-            hook_thread: Some(hook_thread),
-            sampler_thread,
-        })
+        let sampler = Sampler {
+            stop: Arc::clone(&handle.stop_flag),
+            signal_tx,
+            was_locked: false,
+        };
+        handle.sampler_thread = Some(
+            thread::Builder::new()
+                .name("dg-win-sampler".to_string())
+                .spawn(move || sampler.run(notify_rx))?,
+        );
+        Ok(handle)
     }
 }
 
-fn run_sampler_loop(
-    stop_flag: Arc<AtomicBool>,
-    notify_rx: std_mpsc::Receiver<()>,
+// Both deadlines use the same monotonic origin. Skip missed periods after a
+// suspend instead of generating a burst of synthetic samples on resume.
+struct Schedule {
+    start: Instant,
+    next_tick: Instant,
+    next_heartbeat: Instant,
+}
+
+impl Schedule {
+    fn new(start: Instant) -> Self {
+        Self {
+            start,
+            next_tick: start + Duration::from_secs(1),
+            next_heartbeat: start + Duration::from_secs(30),
+        }
+    }
+
+    fn due(&mut self, now: Instant) -> (bool, bool) {
+        let tick = now >= self.next_tick;
+        let heartbeat = now >= self.next_heartbeat;
+        let elapsed = now.duration_since(self.start).as_secs();
+        if tick {
+            self.next_tick = self.start + Duration::from_secs(elapsed + 1);
+        }
+        if heartbeat {
+            self.next_heartbeat = self.start + Duration::from_secs((elapsed / 30 + 1) * 30);
+        }
+        (tick, heartbeat)
+    }
+}
+
+struct Sampler {
+    stop: Arc<AtomicBool>,
     signal_tx: mpsc::Sender<SystemSignal>,
-) {
-    let mut was_locked = false;
-    let mut heartbeat_counter: u32 = 0;
-
-    // Emit initial foreground state right away.
-    emit_foreground(&signal_tx, &mut was_locked);
-
-    while !stop_flag.load(Ordering::SeqCst) {
-        // Wait up to 1s for a WinEvent notification so input ticks run at ~1Hz
-        // while window switches wake up immediately.
-        match notify_rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(()) => {
-                // Drain any coalesced burst notifications.
-                while notify_rx.try_recv().is_ok() {}
-                emit_foreground(&signal_tx, &mut was_locked);
-            }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => {
-                let (utc_ms, mono_ms) = now_utc_and_mono();
-                if let Some(last_input_tick_ms) = read_last_input_tick_ms() {
-                    if signal_tx
-                        .blocking_send(SystemSignal::InputTick {
-                            utc_ms,
-                            mono_ms,
-                            last_input_tick_ms,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                heartbeat_counter = heartbeat_counter.saturating_add(1);
-                if heartbeat_counter >= 30 {
-                    heartbeat_counter = 0;
-                    // Also refresh foreground in case a title change was missed.
-                    emit_foreground(&signal_tx, &mut was_locked);
-                    if signal_tx
-                        .blocking_send(SystemSignal::Heartbeat { utc_ms, mono_ms })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    debug!("dg-win sampler loop exited");
+    was_locked: bool,
 }
 
-fn emit_foreground(signal_tx: &mpsc::Sender<SystemSignal>, was_locked: &mut bool) {
-    let Some(snap) = read_foreground_snapshot() else {
-        return;
-    };
-    if snap.is_self {
-        return;
-    }
-
-    let (utc_ms, mono_ms) = now_utc_and_mono();
-    if snap.is_lock_screen {
-        if !*was_locked {
-            *was_locked = true;
-            if signal_tx
-                .blocking_send(SystemSignal::SessionLocked { utc_ms, mono_ms })
-                .is_err()
-            {
-                warn!("failed to send SessionLocked signal");
+impl Sampler {
+    fn run(mut self, notify_rx: std_mpsc::Receiver<()>) {
+        let mut schedule = Schedule::new(Instant::now());
+        self.emit_foreground();
+        while !self.stop.load(Ordering::Acquire) && !self.signal_tx.is_closed() {
+            let wait = schedule.next_tick.saturating_duration_since(Instant::now());
+            let notified = match notify_rx.recv_timeout(wait) {
+                Ok(()) => true,
+                Err(std_mpsc::RecvTimeoutError::Timeout) => false,
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            // Check deadlines even when the capacity-one notification queue is
+            // continuously refilled. There is no unbounded burst-draining loop.
+            let (tick, heartbeat) = schedule.due(Instant::now());
+            if tick {
+                if let Some(last_input_tick_ms) = read_last_input_tick_ms() {
+                    let (utc_ms, mono_ms) = now_utc_and_mono();
+                    if !self.send(SystemSignal::InputTick {
+                        utc_ms,
+                        mono_ms,
+                        last_input_tick_ms,
+                    }) {
+                        break;
+                    }
+                }
+            }
+            if notified || heartbeat {
+                self.emit_foreground();
+            }
+            if heartbeat {
+                let (utc_ms, mono_ms) = now_utc_and_mono();
+                if !self.send(SystemSignal::Heartbeat { utc_ms, mono_ms }) {
+                    break;
+                }
             }
         }
-        return;
+        debug!("dg-win sampler loop exited");
     }
 
-    if *was_locked {
-        *was_locked = false;
-        let _ = signal_tx.blocking_send(SystemSignal::SessionUnlocked { utc_ms, mono_ms });
+    // Keep signal order under backpressure, but never block shutdown behind a
+    // full queue whose consumer may itself be joining this thread.
+    fn send(&self, mut signal: SystemSignal) -> bool {
+        while !self.stop.load(Ordering::Acquire) {
+            match self.signal_tx.try_send(signal) {
+                Ok(()) => return true,
+                Err(mpsc::error::TrySendError::Closed(_)) => break,
+                Err(mpsc::error::TrySendError::Full(pending)) => {
+                    signal = pending;
+                    thread::park_timeout(Duration::from_millis(10));
+                }
+            }
+        }
+        false
     }
 
-    let _ = signal_tx.blocking_send(SystemSignal::ForegroundChanged {
-        utc_ms,
-        mono_ms,
-        process_name: snap.process_name,
-        title: snap.title,
-        metadata_json: None,
-    });
+    fn emit_foreground(&mut self) {
+        let Some(snap) = read_foreground_snapshot() else {
+            return;
+        };
+        if snap.is_self {
+            return;
+        }
+
+        let (utc_ms, mono_ms) = now_utc_and_mono();
+        if snap.is_lock_screen {
+            if !self.was_locked {
+                self.was_locked = self.send(SystemSignal::SessionLocked { utc_ms, mono_ms });
+            }
+            return;
+        }
+
+        if self.was_locked {
+            if !self.send(SystemSignal::SessionUnlocked { utc_ms, mono_ms }) {
+                return;
+            }
+            self.was_locked = false;
+        }
+        self.send(SystemSignal::ForegroundChanged {
+            utc_ms,
+            mono_ms,
+            process_name: snap.process_name,
+            title: snap.title,
+            metadata_json: None,
+        });
+    }
 }
 
 /// Win32 `WINEVENTPROC` callback.
@@ -284,7 +316,58 @@ unsafe extern "system" fn win_event_proc(
     if id_object != 0 || id_child != 0 {
         return;
     }
-    if let Some(tx) = HOOK_NOTIFY_TX.get() {
-        let _ = tx.try_send(());
+    if let Ok(slot) = HOOK_NOTIFY_TX.try_lock() {
+        if let Some(tx) = &*slot {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dg_core::{MonoMs, UtcMs};
+
+    #[test]
+    fn notification_bursts_and_resume_do_not_shift_sample_deadlines() {
+        let start = Instant::now();
+        let mut schedule = Schedule::new(start);
+        let mut ticks = 0;
+        let mut heartbeats = 0;
+        for i in 1..=1_500 {
+            let (tick, heartbeat) = schedule.due(start + Duration::from_millis(i * 41));
+            ticks += u32::from(tick);
+            heartbeats += u32::from(heartbeat);
+        }
+        assert_eq!((ticks, heartbeats), (61, 2));
+        let resume = start + Duration::from_millis(179_500);
+        assert_eq!(schedule.due(resume), (true, true));
+        assert_eq!(schedule.due(resume), (false, false));
+        assert_eq!(schedule.due(start + Duration::from_secs(180)), (true, true));
+    }
+
+    #[test]
+    fn stop_interrupts_a_full_signal_queue() -> Result<(), Box<dyn std::error::Error>> {
+        let (signal_tx, _rx) = mpsc::channel(1);
+        let heartbeat = SystemSignal::Heartbeat {
+            utc_ms: UtcMs(1),
+            mono_ms: MonoMs(1),
+        };
+        signal_tx.try_send(heartbeat.clone())?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let sampler = Sampler {
+            stop: Arc::clone(&stop),
+            signal_tx,
+            was_locked: false,
+        };
+        let (tx, rx) = std_mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = tx.send(sampler.send(heartbeat));
+        });
+        stop.store(true, Ordering::Release);
+        worker.thread().unpark();
+        assert!(!rx.recv_timeout(Duration::from_secs(1))?);
+        assert!(worker.join().is_ok());
+        Ok(())
     }
 }
