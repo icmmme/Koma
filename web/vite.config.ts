@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => ({
     },
   }],
   server: {
+    fs: { allow: [".", "../shared"] },
     proxy: mode === "hosted" ? {
       "/api/": "http://127.0.0.1:4823",
       "/v1/": "http://127.0.0.1:4823",

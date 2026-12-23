@@ -1,6 +1,7 @@
 import { Globe, Volume2 } from "lucide-react";
 import type { MonitorDayDto } from "../types/monitor";
-import { durationLabel, HOUR_MS } from "./model";
+import { durationLabel } from "./model";
+import { dayHours } from "../../../shared/activity.mjs";
 
 function elapsed(ms: number) {
   return ms < 60000 ? Math.max(1, Math.round(ms / 1000)) + " 秒" : durationLabel(ms);
@@ -10,8 +11,9 @@ export function BrowserVisits({day, deviceId, hour, clock}: {
   day: MonitorDayDto; deviceId: string; hour: number | null; clock: Intl.DateTimeFormat;
 }) {
   if (!day.browser_segments?.length) return null;
-  const start = Date.parse(day.date + "T00:00:00+08:00") + (hour ?? 0) * HOUR_MS;
-  const end = start + (hour === null ? 24 : 1) * HOUR_MS;
+  const boundaries = dayHours(day.date, day.tz);
+  const start = boundaries[hour ?? 0];
+  const end = boundaries[hour === null ? 24 : hour + 1];
   const rows = day.browser_segments.filter(s => (!deviceId || deviceId === s.device_id)
     && s.start_utc_ms < end && s.end_utc_ms > start)
     .map(s => ({...s, start: Math.max(start,s.start_utc_ms), end: Math.min(end,s.end_utc_ms)}))

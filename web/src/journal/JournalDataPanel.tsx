@@ -1,19 +1,18 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { FolderOpen, RefreshCw, X } from "lucide-react";
-import { desktopApi, isTauriRuntime, type UpdateInfo } from "../api/tauri";
-import type { AppSnapshot, PrivacySettingsDto } from "../types/ledger";
-import type { MonitorOverviewDto } from "../types/monitor";
+import { desktopApi, type UpdateInfo } from "../api/tauri";
+import type { JournalStatus, PrivacyPatch } from "../types/journal";
+import type { MonitorDayDto } from "../types/monitor";
 import type { JournalBundle } from "./model";
 
 interface JournalDataPanelProps {
-  snapshot: AppSnapshot;
-  stats: MonitorOverviewDto["stats"] | undefined;
+  snapshot: JournalStatus;
+  stats: MonitorDayDto["stats"] | undefined;
   source: JournalBundle["source"] | undefined;
   origin: string;
   usesSyncOrigin: boolean;
   onSaveOrigin: (event: FormEvent<HTMLFormElement>) => void;
-  onSavePrivacy: (partial: Partial<PrivacySettingsDto>) => Promise<void>;
-  onSaveApiKey: (kind: "text" | "vision" | "cloud_sync", apiKey: string) => Promise<void>;
+  onSavePrivacy: (partial: PrivacyPatch) => Promise<void>;
   onTriggerCloudSyncNow: () => Promise<{ ok: boolean; synced_segments: number; message: string }>;
   onOpenDataFolder: () => void;
   onToast: (msg: string) => void;
@@ -35,12 +34,10 @@ export function JournalDataPanel({
   usesSyncOrigin,
   onSaveOrigin,
   onSavePrivacy,
-  onSaveApiKey,
   onTriggerCloudSyncNow,
   onOpenDataFolder,
   onToast,
 }: JournalDataPanelProps) {
-  const desktop = isTauriRuntime() || new URLSearchParams(window.location.search).has("desktop_preview");
   const settings = snapshot.settings;
   const launchAtStartup = Boolean(settings.launch_at_startup);
   const cloudEnabled = Boolean(settings.cloud_sync_enabled && settings.cloud_sync_url);
@@ -63,16 +60,13 @@ export function JournalDataPanel({
   const [keywordError, setKeywordError] = useState("");
 
   // Update state
-  const [appVersion, setAppVersion] = useState("0.2.1");
+  const [appVersion, setAppVersion] = useState("");
   const [updateState, setUpdateState] = useState<"idle" | "checking" | "available" | "installing">("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    void desktopApi.getAppVersion().then((v) => {
-      if (v) setAppVersion(v);
-    });
-  }, []);
+    void desktopApi.getAppVersion().then(setAppVersion).catch(() => onToast("无法读取客户端版本"));
+  }, [onToast]);
 
   useEffect(() => {
     if (!activeModal) return;
@@ -101,14 +95,13 @@ export function JournalDataPanel({
         cloud_sync_url: cloudUrl.trim().replace(/\/+$/, ""),
         cloud_device_name: cloudDeviceName.trim(),
         cloud_include_titles: cloudIncludeTitles,
+        cloud_sync_token: cloudTokenInput.trim() || undefined,
       });
-      if (cloudTokenInput.trim()) {
-        await onSaveApiKey("cloud_sync", cloudTokenInput.trim());
-      }
+      setCloudTokenInput("");
       setActiveModal(null);
       onToast("已保存云端同步配置");
     } catch (err) {
-      onToast(err instanceof Error ? err.message : "保存云端同步配置失败");
+      onToast(err instanceof Error ? err.message : String(err));
     } finally {
       setCloudSaving(false);
     }
@@ -174,10 +167,6 @@ export function JournalDataPanel({
   };
 
   const handleCheckUpdate = async () => {
-    if (!isTauriRuntime()) {
-      onToast("请在 Windows 桌面端检查更新");
-      return;
-    }
     setUpdateState("checking");
     try {
       const info = await desktopApi.checkForUpdate();
@@ -245,14 +234,20 @@ export function JournalDataPanel({
         </section>
       </div>
 
-      {desktop && (
-        <>
           <div className="journal-settings-section">
             <div className="journal-settings-heading">
               <h2>本机设置</h2>
               <span>Windows 桌面端</span>
             </div>
             <div className="journal-settings-card">
+              {snapshot.collector && (
+                <div className="journal-setting-row">
+                  <div className="journal-setting-info">
+                    <div className="journal-setting-title">本机采集 · {{ starting: "启动中", running: "记录中", degraded: "信号中断", stopped: "已停止" }[snapshot.collector.status]}</div>
+                    <p>最近采样 {snapshot.collector.last_signal_ms ? new Date(snapshot.collector.last_signal_ms).toLocaleString() : "暂无"} · 最近写入 {snapshot.collector.last_write_ms ? new Date(snapshot.collector.last_write_ms).toLocaleString() : "暂无"}</p>
+                  </div>
+                </div>
+              )}
               <div className="journal-setting-row">
                 <div className="journal-setting-info">
                   <div className="journal-setting-title">
@@ -352,12 +347,10 @@ export function JournalDataPanel({
                   ? "正在检查更新…"
                   : updateState === "installing"
                     ? "正在安装更新…"
-                    : `v${appVersion} 检查更新`}
+                    : appVersion ? `v${appVersion} 检查更新` : "检查更新"}
               </button>
             )}
           </div>
-        </>
-      )}
 
       {/* 云端同步配置弹窗 */}
       {activeModal === "cloud" && (
@@ -423,10 +416,11 @@ export function JournalDataPanel({
                 </span>
                 <input
                   type="password"
-                  placeholder={settings.has_cloud_sync_token ? "留空保持现有密钥不变" : "粘贴 INGEST_TOKEN"}
+                  placeholder={settings.has_cloud_sync_token ? "同一服务可留空，切换服务需重新填写" : "粘贴 INGEST_TOKEN"}
                   value={cloudTokenInput}
                   onChange={(e) => setCloudTokenInput(e.target.value)}
                 />
+                <small>首次启用从当天开始。更换服务后仅上传切换后的活动。</small>
               </label>
 
               <div className="s-row" style={{ padding: "8px 0", borderBottom: 0 }}>

@@ -1,31 +1,25 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { bridge } from "./api/bridge";
-import { desktopApi, isTauriRuntime, tauriListen } from "./api/tauri";
+import { desktopApi, isTauriRuntime } from "./api/tauri";
 import { JournalView, type JournalSection } from "./journal/JournalView";
-import type { AppSnapshot } from "./types/ledger";
-
-function getWindowKind(): "main" | "studio" {
-  const params = new URLSearchParams(window.location.search);
-  const w = params.get("window");
-  if (w === "main") return "main";
-  return "studio";
-}
+import type { JournalStatus } from "./types/journal";
 
 interface ToastState {
   message: string;
 }
 
 export function App() {
-  const windowKind = getWindowKind();
-  const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<JournalStatus | null>(null);
+  const [readError, setReadError] = useState("");
+  const requestId = useRef(0);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [activeNav, setActiveNav] = useState<JournalSection>(() => {
     const view = new URLSearchParams(window.location.search).get("view");
-    return view === "monitor" || view === "ledger" ? "monitor" : "devices";
+    return view === "monitor" ? "monitor" : "devices";
   });
   const [navOpen, setNavOpen] = useState(false);
-  const [regionLabel, setRegionLabel] = useState<string>(() =>
+  const [regionLabel] = useState(() =>
     (Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai")
       .replaceAll("/", " / ")
       .replaceAll("_", " ")
@@ -33,7 +27,6 @@ export function App() {
   const [isMaximized, setIsMaximized] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const selectedDateRef = useRef<string | null>(selectedDate);
   const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -41,46 +34,25 @@ export function App() {
   }, [activeNav]);
 
   useEffect(() => {
-    let active = true;
-    const paramApi = new URLSearchParams(window.location.search).get("api")?.trim();
-    const envApi = (
-      import.meta as unknown as { env?: { VITE_CLOUD_API_URL?: string } }
-    ).env?.VITE_CLOUD_API_URL?.trim();
-    const base = (paramApi || envApi || "https://koma.3652424.xyz:8443").replace(/\/+$/, "");
-    if (!base) return () => { active = false; };
-    fetch(`${base}/api/public/geo`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { label?: string } | null) => {
-        if (active && data?.label) setRegionLabel(data.label);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    selectedDateRef.current = selectedDate;
-    void bridge.getSnapshot(selectedDate).then(setSnapshot);
-  }, [selectedDate]);
-
-  useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
-    let unlisten: (() => void) | null = null;
-    void tauriListen("ledger-updated", () => {
-      if (!active) return;
-      void bridge.getSnapshot(selectedDateRef.current).then(setSnapshot);
-    }).then((fn) => {
-      if (active) unlisten = fn;
-      else fn();
-    });
-    const timer = window.setInterval(() => {
-      void bridge.getSnapshot(selectedDateRef.current).then(setSnapshot);
-    }, 30_000);
+    const refresh = () => {
+      if (!active || document.hidden) return;
+      const id = ++requestId.current;
+      void bridge.getJournalStatus().then((status) => {
+        if (!active || id !== requestId.current) return;
+        setSnapshot(status);
+        setReadError("");
+      }).catch((error: unknown) => {
+        if (active && id === requestId.current) setReadError(String(error));
+      });
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 30_000);
     return () => {
       active = false;
-      unlisten?.();
+      document.removeEventListener("visibilitychange", refresh);
       window.clearInterval(timer);
     };
   }, []);
@@ -109,8 +81,11 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navOpen]);
 
+  if (!isTauriRuntime()) {
+    return <div className="loading-shell">请在 Koma Windows 客户端打开本机记录。开发 Web 版请运行 pnpm --dir web run dev:web。</div>;
+  }
   if (!snapshot) {
-    return <div className="loading-shell">正在加载 Koma…</div>;
+    return <div className="loading-shell">{readError ? `无法读取本机记录，稍后将自动重试。${readError}` : "正在加载 Koma…"}</div>;
   }
 
   const handleSelectNav = (nextNav: JournalSection) => {
@@ -119,20 +94,18 @@ export function App() {
   };
 
   const handleTitleMouseDown = (e: MouseEvent<HTMLElement>) => {
-    if (windowKind !== "main" || e.button !== 0) return;
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
     void desktopApi.startMainDrag();
   };
 
   const handleTitleDoubleClick = (e: MouseEvent<HTMLElement>) => {
-    if (windowKind !== "main") return;
     if ((e.target as HTMLElement).closest("button")) return;
     void desktopApi.toggleMaximizeMain().then(setIsMaximized);
   };
 
   return (
     <div className="koma-frame journal-frame">
-      {windowKind === "main" ? (
         <header
           className="koma-titlebar"
           onMouseDown={handleTitleMouseDown}
@@ -166,7 +139,6 @@ export function App() {
             </button>
           </div>
         </header>
-      ) : null}
 
       <div className={`app ${navOpen ? "nav-open" : ""}`}>
         <div className="drawer-backdrop" onClick={() => setNavOpen(false)} />
@@ -211,6 +183,7 @@ export function App() {
 
         <main ref={mainRef} className="koma-main journal-main">
           <div className="canvas-inner">
+            {readError && <div className="journal-load journal-load-warning" role="alert">本机记录未能刷新，正在显示上次读取的结果。{readError}</div>}
             <JournalView
               snapshot={snapshot}
               section={activeNav}
@@ -219,10 +192,11 @@ export function App() {
               onOpenMenu={() => setNavOpen((value) => !value)}
               navOpen={navOpen}
               onNavigate={handleSelectNav}
-              onSavePrivacy={(partial) => bridge.savePrivacySettings(partial).then(setSnapshot)}
-              onSaveApiKey={(kind, apiKey) =>
-                bridge.saveModelApiKey(kind, apiKey).then(setSnapshot)
-              }
+              onSavePrivacy={async (partial) => {
+                const settings = await bridge.savePrivacySettings(partial);
+                requestId.current++;
+                setSnapshot((prev) => prev && { ...prev, settings });
+              }}
               onTriggerCloudSyncNow={() => bridge.triggerCloudSyncNow()}
               onOpenDataFolder={() => void bridge.openDataFolder()}
               onToast={showToast}

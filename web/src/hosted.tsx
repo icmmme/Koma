@@ -1,17 +1,17 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, ArrowRight, ChartNoAxesColumn, Clock3, HeartPulse, LayoutGrid, LogOut, RefreshCw } from "lucide-react";
 import { DateControls, DeviceTimeline, Records, exportCsv } from "./journal/JournalView";
 import { JournalOverview } from "./journal/JournalOverview";
 import { JournalHealth } from "./journal/JournalHealth";
 import { BrowserVisits } from "./journal/BrowserVisits";
-import { dateInZone, durationLabel, journalClock, timelineScale, isActivityDevice, appBreakdown } from "./journal/model";
-import type { MonitorBundle, MonitorDayDto, MonitorOverviewDto } from "./types/monitor";
+import { dateInZone, durationLabel, journalClock, timelineScale } from "./journal/model";
+import { reviewDay } from "../../shared/activity.mjs";
+import type { MonitorDayDto } from "./types/monitor";
+import { readJournal } from "./api/monitor";
 import "./styles.css";
 import "./hosted.css";
 
-const zone = "Asia/Shanghai";
-const clock = journalClock(zone);
 const pages = [
   ["overview","概览",LayoutGrid], ["timeline","时间线",Clock3], ["review","每日复盘",ChartNoAxesColumn],
   ["health","身体状态",HeartPulse], ["sync","同步状态",Activity],
@@ -28,39 +28,22 @@ const headers = {"X-Koma-Web":"1"};
 function currentPage():Page {
   return pages.find(([id])=>id===location.hash.slice(1))?.[0] ?? "overview";
 }
-async function get<T>(path:string,signal:AbortSignal):Promise<T> {
+async function request(path:string,signal:AbortSignal) {
   const res = await fetch(path,{headers,signal,cache:"no-store",redirect:"error"});
   if (res.status===401) throw new Error("login");
-  if (!res.ok) throw new Error("network");
-  return res.json();
+  return res;
 }
 
 function Review({day,openHour}:{day:MonitorDayDto;openHour:(h:number)=>void}) {
-  const zero = Date.parse(day.date+"T00:00:00+08:00");
-  const segments = day.swimlanes.filter(isActivityDevice).flatMap(l=>l.segments)
-    .filter(s=>!s.is_idle).sort((a,b)=>a.start_utc_ms-b.start_utc_ms);
-  const byHour = Array<number>(24).fill(0);
-  let total=0,active=0,until=zero;
-  for (const segment of segments) {
-    const start = Math.max(zero,segment.start_utc_ms);
-    const end = Math.min(zero+86400000,segment.end_utc_ms);
-    total+=Math.max(0,end-start);
-    let cursor=Math.max(until,start);
-    while(cursor<end) {
-      const h=Math.floor((cursor-zero)/3600000);
-      const next=Math.min(end,zero+(h+1)*3600000);
-      byHour[h]+=next-cursor;
-      active+=next-cursor;
-      cursor=next;
-    }
-    until=Math.max(until,end);
-  }
+  const clock = journalClock(day.tz);
+  const {activity_stats, app_breakdown} = reviewDay(day);
+  const {device_total_ms: total, active_ms: active, duplicate_ms, hourly_active_ms: byHour} = activity_stats;
   const peak = byHour.indexOf(Math.max(...byHour));
   const unlocks=day.swimlanes.flatMap(l=>l.point_events).filter(p=>p.kind==="unlock").length;
-  const apps=appBreakdown(segments).slice(0,8);
+  const apps=app_breakdown.slice(0,8);
   return <>
     <div className="day-numbers">
-      {Object.entries({"去重活跃":durationLabel(active),"设备累计":durationLabel(total),"重复计时":durationLabel(total-active),"解锁记录":unlocks+" 次"}).map(([label,value])=>
+      {Object.entries({"去重活跃":durationLabel(active),"设备累计":durationLabel(total),"重复计时":durationLabel(duplicate_ms),"解锁记录":unlocks+" 次"}).map(([label,value])=>
         <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
     </div>
     <section className="web-panel">
@@ -68,7 +51,7 @@ function Review({day,openHour}:{day:MonitorDayDto;openHour:(h:number)=>void}) {
       <p>{active ? "最活跃的时段为 "+peak+":00 – "+(peak+1)+":00，活跃 "+durationLabel(byHour[peak]) : "这一天暂无活跃记录"}</p>
       <div className="day-bars">{byHour.map((ms,h)=><button key={h} type="button" onClick={()=>openHour(h)}
         aria-label={h+" 点活跃 "+durationLabel(ms)+"，查看时间线"} title={h+":00 · "+durationLabel(ms)}>
-        <i style={{height:ms/36000+"%"}}/><span>{h%3===0?h:""}</span></button>)}</div>
+        <i style={{height:ms/Math.max(3600000,byHour[peak])*100+"%"}}/><span>{h%3===0?h:""}</span></button>)}</div>
       <p>同时使用多台设备时，活跃时间只计算一次。空闲时段不计入。</p>
     </section>
     <section className="web-panel"><h2>应用用时</h2>
@@ -80,13 +63,14 @@ function Review({day,openHour}:{day:MonitorDayDto;openHour:(h:number)=>void}) {
   </>;
 }
 
-function Sync({data,stats}:{data:Diagnostics;stats:MonitorOverviewDto["stats"]}) {
+function Sync({data,stats,zone}:{data:Diagnostics;stats:MonitorDayDto["stats"];zone:string}) {
+  const clock = journalClock(zone);
   const rows:[string,number|null,number][]=[
     ...data.devices.filter(d=>d.platform!=="band").map(d=>[d.name+" · 心跳",d.last_seen_utc_ms,5] as [string,number,number]),
     ["最近设备活动",data.latest_activity_ms,15],["手环心率采样",data.health.latest_hr_ms,30],
     ["最近备份",data.backups.latest?.mtime_ms??null,90],
   ];
-  return <section className="web-panel"><h2>最近一次更新</h2><p>以下时间均为北京时间，按最近一次记录计算。</p>
+  return <section className="web-panel"><h2>最近一次更新</h2><p>以下时间均为{zone==="Asia/Shanghai"?"北京时间":zone}，按最近一次记录计算。</p>
     {rows.map(([name,ms,threshold],i)=>{
       const mins=ms ? Math.max(0,Math.floor((data.generated_utc_ms-ms)/60000)):null;
       return <div className="web-row sync-row" key={i}><span>{name}</span>
@@ -103,7 +87,9 @@ function WebApp() {
   const [login,setLogin]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  const [snapshot,setSnapshot]=useState<{bundle:MonitorBundle;diag:Diagnostics}|null>(null);
+  const [diagnosticsError,setDiagnosticsError]=useState(false);
+  const [snapshot,setSnapshot]=useState<MonitorDayDto|null>(null);
+  const [diagnostics,setDiagnostics]=useState<Diagnostics|null>(null);
   const [revision,refresh]=useState(0);
   const [device,setDevice]=useState("");
   const [hour,setHour]=useState<number|null>(null);
@@ -114,9 +100,11 @@ function WebApp() {
     setHour(h);
     window.scrollTo(0,0);
   };
+  const zone=snapshot?.tz ?? "Asia/Shanghai";
+  const clock=useMemo(()=>journalClock(zone),[zone]);
   const today=dateInZone(Date.now(),zone);
   const selected=date??today;
-  const scale=timelineScale(selected,zone);
+  const scale=useMemo(()=>timelineScale(selected,zone),[selected,zone]);
   useEffect(()=>{
     const onHash=()=>{ setPage(currentPage());setHour(null);window.scrollTo(0,0); };
     const update=()=>{if(!document.hidden) refresh(n=>n+1);};
@@ -126,27 +114,22 @@ function WebApp() {
     return ()=>{window.removeEventListener("hashchange",onHash);document.removeEventListener("visibilitychange",update);clearInterval(timer);};
   },[]);
   useEffect(()=>{
-    if (page!=="timeline" || !snapshot || snapshot.bundle.day.date!==selected) return;
+    if (page!=="timeline" || !snapshot || snapshot.date!==selected) return;
     const scroller=document.querySelector<HTMLElement>(".web-content .journal-axis-scroll");
-    const last=snapshot.bundle.day.swimlanes.flatMap(l=>l.segments).reduce((t,s)=>Math.max(t,s.end_utc_ms),0);
+    const last=snapshot.swimlanes.flatMap(l=>l.segments).reduce((t,s)=>Math.max(t,s.end_utc_ms),0);
     if(scroller && (last || hour!==null)) {
       const h=hour??Math.min(23,Math.floor(scale(last)));
       const button=scroller.querySelector<HTMLElement>('[data-hour="'+h+'"]');
       if(button) scroller.scrollLeft+=button.getBoundingClientRect().left-scroller.getBoundingClientRect().left-scroller.clientWidth*0.6;
     }
-  },[page,selected,hour,snapshot?.bundle.day.date]);
+  },[page,selected,hour,snapshot?.date]);
   useEffect(()=>{
     if(login) return;
     const ctrl=new AbortController();
     const timeout=setTimeout(()=>ctrl.abort("timeout"),20000);
-    const query="?date="+selected;
     setBusy(true);
-    void Promise.all([
-      get<MonitorOverviewDto>("/api/private/overview"+query,ctrl.signal),
-      get<MonitorDayDto>("/api/private/day"+query,ctrl.signal),
-      get<Diagnostics>("/v1/diagnostics",ctrl.signal)
-    ]).then(([overview,day,diag])=>{
-      if(!ctrl.signal.aborted){setSnapshot({bundle:{source:"live",overview,day},diag});setError("");}
+    void readJournal("/api/private",selected,path=>request(path,ctrl.signal)).then(day=>{
+      if(!ctrl.signal.aborted){setSnapshot(day);setError("");}
     }).catch(e=>{
       if(ctrl.signal.aborted && ctrl.signal.reason!=="timeout")return;
       if(e?.message==="login"){setSnapshot(null);setLogin(true);setError("");}
@@ -154,6 +137,22 @@ function WebApp() {
     }).finally(()=>{clearTimeout(timeout);if(!ctrl.signal.aborted||ctrl.signal.reason==="timeout")setBusy(false);});
     return ()=>{clearTimeout(timeout);ctrl.abort();};
   },[selected,revision,login]);
+  useEffect(()=>{
+    if(login || page!=="sync") return;
+    const ctrl=new AbortController();
+    const timeout=setTimeout(()=>ctrl.abort("timeout"),20000);
+    setDiagnostics(null);
+    void request("/v1/diagnostics",ctrl.signal).then(res=>{
+      if(!res.ok) throw new Error("network");
+      return res.json();
+    }).then(data=>{if(!ctrl.signal.aborted)setDiagnostics(data);}).catch(e=>{
+      if(ctrl.signal.aborted && ctrl.signal.reason!=="timeout") return;
+      if(e?.message==="login"){setSnapshot(null);setLogin(true);}
+      else setDiagnosticsError(true);
+    }).finally(()=>clearTimeout(timeout));
+    setDiagnosticsError(false);
+    return ()=>{clearTimeout(timeout);ctrl.abort();};
+  },[page,revision,login]);
 
   async function session(event?:FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -170,7 +169,7 @@ function WebApp() {
     }catch{setError("无法连接服务，请检查网络。");}finally{setBusy(false);}
   }
 
-  const bundle=snapshot?.bundle.day.date===selected?snapshot.bundle:null;
+  const bundle=snapshot?.date===selected?{source:"live" as const,day:snapshot}:null;
   if(login) return <main className="journal-frame web-login">
     <form onSubmit={session}>
       <div className="web-wordmark">Koma <small>日々</small></div>
@@ -207,7 +206,8 @@ function WebApp() {
         </>}
         {page==="review"&&<Review day={bundle.day} openHour={openHour}/>}
         {page==="health"&&<JournalHealth health={bundle.day.health} clock={clock}/>}
-        {page==="sync"&&snapshot&&<Sync data={snapshot.diag} stats={bundle.overview.stats}/>}
+        {page==="sync"&&(diagnostics ? <Sync data={diagnostics} stats={bundle.day.stats} zone={zone}/>
+          : diagnosticsError ? <p role="alert">暂时无法读取同步状态，请稍后刷新。</p> : <p role="status">正在读取同步状态…</p>)}
       </>}
     </main>
   </div>;

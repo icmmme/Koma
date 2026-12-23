@@ -1,3 +1,5 @@
+import type { ActivityStats } from "../../../shared/activity.mjs";
+
 export type MonitorViewMode = "public" | "private";
 
 export interface DeviceStatusDto {
@@ -67,8 +69,6 @@ export interface MonitorActivityItemDto {
   hour: number;
   app_name: string;
   title: string;
-  category: string;
-  plan_name: string;
   is_idle: boolean;
   is_blacklisted: boolean;
 }
@@ -90,12 +90,6 @@ export interface SwimlaneRowDto {
   point_events: PointEventDto[];
 }
 
-export interface HourlyActivityBucketDto {
-  hour: number;
-  total_ms: number;
-  items: MonitorActivityItemDto[];
-}
-
 export interface AppBreakdownItemDto {
   app_name: string;
   duration_ms: number;
@@ -113,26 +107,6 @@ export interface LocationLogDto {
   redacted_area: string;
 }
 
-export interface MonitorOverviewDto {
-  mode: MonitorViewMode;
-  date: string;
-  tz: string;
-  generated_utc_ms: number;
-  stats: {
-    online_devices: number;
-    total_devices: number;
-    day_total_ms: number;
-    overlap_note: boolean;
-    span_days: number;
-    first_date: string;
-    last_date: string;
-  };
-  devices: DeviceStatusDto[];
-  health: HealthSummaryDto;
-  recent_activities: MonitorActivityItemDto[];
-  app_breakdown: AppBreakdownItemDto[];
-}
-
 export interface BrowserVisitDto {
   device_id: string;
   browser: string;
@@ -144,6 +118,7 @@ export interface BrowserVisitDto {
 }
 
 export interface MonitorDayDto {
+  activity_stats?: ActivityStats;
   browser_segments?: BrowserVisitDto[];
   mode: MonitorViewMode;
   date: string;
@@ -152,15 +127,16 @@ export interface MonitorDayDto {
   selected_device_id: string | null;
   devices: DeviceStatusDto[];
   swimlanes: SwimlaneRowDto[];
-  hourly_activities: HourlyActivityBucketDto[];
+  stats: {
+    day_total_ms: number;
+    overlap_note: boolean;
+    span_days: number;
+    first_date: string;
+    last_date: string;
+  };
   app_breakdown: AppBreakdownItemDto[];
   locations: LocationLogDto[];
   location_redacted: boolean;
   health: HealthSummaryDto;
 }
 
-export interface MonitorBundle {
-  source: "live" | "demo";
-  overview: MonitorOverviewDto;
-  day: MonitorDayDto;
-}

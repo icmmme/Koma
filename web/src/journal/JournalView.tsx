@@ -3,29 +3,23 @@ import {
   Activity, ArrowDownToLine, CalendarDays, ChevronLeft, ChevronRight,
   Clock3, HeartPulse, Laptop, MapPin, Menu, Monitor, Moon, Smartphone, Tablet, X,
 } from "lucide-react";
-import type { AppSnapshot, PrivacySettingsDto } from "../types/ledger";
+import type { JournalStatus, PrivacyPatch } from "../types/journal";
 import type { HealthSummaryDto, MonitorDayDto } from "../types/monitor";
 import { bridge } from "../api/bridge";
-import { fetchMonitorBundle, loadSavedCloudUrl, saveCloudUrl } from "../api/monitor";
-import { isTauriRuntime } from "../api/tauri";
-import { shiftIsoDate } from "../v4/format";
+import { fetchJournal, loadSavedCloudUrl, saveCloudUrl } from "../api/monitor";
 import { BrowserVisits } from "./BrowserVisits";
 import { JournalDataPanel } from "./JournalDataPanel";
 import { JournalHealth } from "./JournalHealth";
 import { JournalOverview } from "./JournalOverview";
 import {
-  appBreakdown, dateInZone, demoJournal, deviceDisplayName, durationLabel, hourLabel, hours, hourlyStepCounts, isActivityDevice, journalClock, journalEntries,
-  localJournal, measurementTime, timelineScale, usableSteps, type JournalBundle, type JournalEntry,
+  dateInZone, deviceDisplayName, durationLabel, hourLabel, hours, hourlyStepCounts, isActivityDevice, journalClock, journalEntries,
+  journalSelection, localJournal, measurementTime, shiftIsoDate, timelineScale, usableSteps, type JournalBundle, type JournalEntry,
 } from "./model";
 import "./journal.css";
 
 export type JournalSection = "monitor" | "devices" | "health" | "data";
 type Clock = Intl.DateTimeFormat;
 const number = new Intl.NumberFormat("zh-CN");
-
-export function isJournalSection(nav: string): nav is JournalSection {
-  return nav === "monitor" || nav === "devices" || nav === "health" || nav === "data";
-}
 
 function DeviceIcon({ platform, size = 16 }: { platform: string; size?: number }) {
   if (/tablet|平板|ipad/i.test(platform)) return <Tablet size={size} />;
@@ -227,21 +221,12 @@ export function Records({ day, hour, deviceId, chooseDevice, clock, scale, expor
   day: MonitorDayDto; hour: number | null; deviceId: string; chooseDevice: (id: string) => void;
   clock: Clock; scale: (timestamp: number) => number; exportRecords: (entries: JournalEntry[]) => void;
 }) {
-  const lanes = day.swimlanes.filter((lane) => isActivityDevice(lane) && (!deviceId || lane.device_id === deviceId));
-  const items = lanes.flatMap((lane) => lane.segments).filter((item) => {
-    if (hour === null) return true;
-    const start = scale(item.start_utc_ms);
-    return start < hour + 1 && (start >= hour || scale(item.end_utc_ms) > hour);
-  });
-  const entries = journalEntries(items, lanes).filter((entry) =>
-    hour === null || entry.kind !== "point" || Math.floor(scale(entry.start)) === hour);
-  const breakdown = appBreakdown(hour === null ? items : items.map((item) => {
-    const start = scale(item.start_utc_ms);
-    const end = scale(item.end_utc_ms);
-    const overlap = Math.max(0, Math.min(hour + 1, end) - Math.max(hour, start));
-    const duration_ms = end > start ? item.duration_ms * overlap / (end - start) : item.duration_ms;
-    return { ...item, duration_ms };
-  }));
+  const { entries, breakdown } = useMemo(() => {
+    const { items, lanes, breakdown } = journalSelection(day, deviceId, hour);
+    const entries = journalEntries(items, lanes).filter((entry) =>
+      hour === null || entry.kind !== "point" || Math.floor(scale(entry.start)) === hour);
+    return { entries, breakdown };
+  }, [day, deviceId, hour, scale]);
   const grouped = new Map<number, JournalEntry[]>();
   const [showIdle, setShowIdle] = useState(false);
   const scope = JSON.stringify([day.date, hour, deviceId]);
@@ -415,25 +400,24 @@ const sectionNames: Record<JournalSection, string> = {
 
 export function JournalView({
   snapshot, section, selectedDate, onDate, onOpenMenu, navOpen, onNavigate,
-  onSavePrivacy, onSaveApiKey, onTriggerCloudSyncNow, onOpenDataFolder, onToast,
+  onSavePrivacy, onTriggerCloudSyncNow, onOpenDataFolder, onToast,
 }: {
-  snapshot: AppSnapshot; section: JournalSection; selectedDate: string | null;
+  snapshot: JournalStatus; section: JournalSection; selectedDate: string | null;
   onDate: (date: string | null) => void; onOpenMenu: () => void; navOpen: boolean;
   onNavigate: (section: JournalSection) => void;
-  onSavePrivacy: (partial: Partial<PrivacySettingsDto>) => Promise<void>;
-  onSaveApiKey: (kind: "text" | "vision" | "cloud_sync", apiKey: string) => Promise<void>;
+  onSavePrivacy: (partial: PrivacyPatch) => Promise<void>;
   onTriggerCloudSyncNow: () => Promise<{ ok: boolean; synced_segments: number; message: string }>;
   onOpenDataFolder: () => void;
   onToast: (msg: string) => void;
 }) {
-  const desktop = isTauriRuntime();
-  const [readKey, setReadKey] = useState("");
+  const [readAccess, setReadAccess] = useState({ origin: "", key: "" });
   const [configuredOrigin, setConfiguredOrigin] = useState(loadSavedCloudUrl);
-  const desktopCloudUrl = desktop ? snapshot.settings.cloud_sync_url?.trim().replace(/\/+$/, "") ?? "" : "";
+  const desktopCloudUrl = snapshot.settings.cloud_sync_url?.trim().replace(/\/+$/, "") ?? "";
   const desktopHasPrivateCloud = Boolean(
-    desktop && snapshot.settings.cloud_sync_enabled && desktopCloudUrl && snapshot.settings.has_cloud_sync_token
+    snapshot.settings.cloud_sync_enabled && desktopCloudUrl && snapshot.settings.has_cloud_sync_token
   );
-  const origin = desktopHasPrivateCloud ? desktopCloudUrl : configuredOrigin || desktopCloudUrl || "";
+  const origin = desktopHasPrivateCloud ? desktopCloudUrl : configuredOrigin;
+  const readKey = origin === readAccess.origin ? readAccess.key : "";
   const [request, setRequest] = useState<{
     date: string | null; origin: string; desktopAuth: boolean; attempt: number; bundle: JournalBundle | null; error: string;
   } | null>(null);
@@ -444,10 +428,10 @@ export function JournalView({
 
   useEffect(() => {
     if (!origin) return;
-    const timer = window.setInterval(() => setPollTick((n) => n + 1), 60_000);
     const onVisible = () => {
       if (document.visibilityState === "visible") setPollTick((n) => n + 1);
     };
+    const timer = window.setInterval(onVisible, 60_000);
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -463,7 +447,9 @@ export function JournalView({
     function recordFailure(message: string) {
       setRequest((prev) => {
         const lastBundle = prev?.date === selectedDate && prev.origin === origin
-          && prev.desktopAuth === desktopHasPrivateCloud ? prev.bundle : null;
+          && prev.desktopAuth === desktopHasPrivateCloud && prev.bundle
+          && prev.bundle.day.date === (selectedDate ?? dateInZone(Date.now(), prev.bundle.day.tz))
+          ? prev.bundle : null;
         return { date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle: lastBundle, error: message };
       });
     }
@@ -473,17 +459,11 @@ export function JournalView({
     }, 20_000);
     const loadPromise = desktopHasPrivateCloud
       ? bridge.fetchCloudMonitorBundle(selectedDate)
-      : fetchMonitorBundle({
-          cloudUrl: origin, dateIso: selectedDate, deviceId: null,
-          mode: readKey ? "private" : "public", privateToken: readKey, signal: abort.signal,
-        });
-    void loadPromise.then((bundle) => {
+      : fetchJournal(origin, selectedDate, readKey, abort.signal);
+    void loadPromise.then((day) => {
       if (abort.signal.aborted) return;
-      if (!bundle) {
-        recordFailure("监测服务未返回记录");
-        return;
-      }
-      setRequest({ date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt, bundle, error: "" });
+      setRequest({ date: selectedDate, origin, desktopAuth: desktopHasPrivateCloud, attempt,
+        bundle: { source: "live", day }, error: "" });
     }).catch((error: unknown) => {
       if (abort.signal.aborted) return;
       const message = error instanceof TypeError ? "无法连接监测服务"
@@ -497,23 +477,38 @@ export function JournalView({
   }, [origin, readKey, desktopHasPrivateCloud, selectedDate, attempt, pollTick]);
 
   const currentRequest = request?.date === selectedDate && request.origin === origin
-    && request.desktopAuth === desktopHasPrivateCloud && (request.attempt === attempt || Boolean(request.bundle))
+    && request.desktopAuth === desktopHasPrivateCloud
     ? request
     : null;
-  const timeZone = currentRequest?.bundle?.day.tz || (desktop ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Shanghai");
+  const timeZone = currentRequest?.bundle?.day.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const today = dateInZone(Date.now(), timeZone);
   const date = selectedDate ?? currentRequest?.bundle?.day.date ?? today;
-  const localBundle = useMemo(() => {
-    if (!desktop && origin) return null;
-    return desktop ? localJournal(snapshot, date) : demoJournal(date);
-  }, [origin, desktop, snapshot, date]);
-  const bundle = currentRequest?.bundle ?? localBundle;
+  const needsLocal = !origin || Boolean(currentRequest?.error && !currentRequest.bundle);
+  const [local, setLocal] = useState<JournalBundle | null>(null);
+  const [localError, setLocalError] = useState("");
+  useEffect(() => {
+    if (!needsLocal) {
+      setLocal(null);
+      setLocalError("");
+      return;
+    }
+    let active = true;
+    void bridge.getJournalDay(date).then(day => {
+      if (!active) return;
+      setLocal(localJournal(day, snapshot));
+      setLocalError("");
+    }).catch(error => {
+      if (active) setLocalError(String(error));
+    });
+    return () => { active = false; };
+  }, [needsLocal, date, snapshot]);
+  const bundle = currentRequest?.bundle ?? (needsLocal && local?.day.date === date ? local : null);
   const clock = useMemo(() => journalClock(timeZone), [timeZone]);
   const scale = useMemo(() => timelineScale(date, timeZone), [date, timeZone]);
   const dateAtNoon = new Date(date + "T12:00:00Z");
   const weekday = new Intl.DateTimeFormat("zh-CN", { weekday: "long", timeZone: "UTC" }).format(dateAtNoon);
   const [, month, day] = date.split("-").map(Number);
-  const stats = bundle?.overview.stats;
+  const stats = bundle?.day.stats;
   const validDevice = bundle?.day.devices.filter(isActivityDevice).some((device) => device.device_id === deviceId) ? deviceId : "";
 
   function changeDate(next: string | null) {
@@ -539,7 +534,7 @@ export function JournalView({
     const url = input.trim().replace(/\/+$/, "");
     const token = String(new FormData(event.currentTarget).get("readKey") || "").trim();
     setRequest(null);
-    setReadKey(url ? token : "");
+    setReadAccess({ origin: url, key: url ? token : "" });
     setAttempt(n => n + 1);
     event.currentTarget.reset();
     saveCloudUrl(url);
@@ -548,8 +543,7 @@ export function JournalView({
 
   const loadError = currentRequest?.error;
   const retrying = currentRequest !== null && currentRequest.attempt !== attempt;
-  const sourceLabel = currentRequest?.bundle ? "云端记录"
-    : desktop ? "本机记录" : origin ? "云端记录" : "示例数据";
+  const sourceLabel = needsLocal ? "本机记录" : "云端记录";
   const loadTitle = !loadError ? "正在读取云端记录…"
     : currentRequest?.bundle ? "云端暂不可用，正在显示上次读取的记录"
     : bundle ? "云端暂不可用，正在显示本机记录" : "暂时无法读取云端记录";
@@ -570,6 +564,15 @@ export function JournalView({
         <DateControls date={date} today={today} change={changeDate} />
       </header>}
 
+      {snapshot.collector && ["stopped", "degraded"].includes(snapshot.collector.status) && (
+        <div className="journal-load journal-load-warning" role="alert">
+          <div><strong>{snapshot.collector.status === "stopped" ? "本机采集已停止" : "本机采集信号已中断"}</strong>
+            <span>{snapshot.collector.error || "请重新启动 Koma 恢复记录。"}</span>
+          </div>
+        </div>
+      )}
+      {needsLocal && localError && <div className="journal-load journal-load-warning" role="alert">本机记录读取失败，稍后将自动重试。{localError}</div>}
+      {!origin && !bundle && !localError && <p role="status">正在读取本机记录…</p>}
       {origin && (!bundle || loadError) && (
         <div className={`journal-load ${loadError ? "journal-load-warning" : ""}`}>
           <div role="status">
@@ -607,7 +610,6 @@ export function JournalView({
           usesSyncOrigin={desktopHasPrivateCloud}
           onSaveOrigin={configureService}
           onSavePrivacy={onSavePrivacy}
-          onSaveApiKey={onSaveApiKey}
           onTriggerCloudSyncNow={onTriggerCloudSyncNow}
           onOpenDataFolder={onOpenDataFolder}
           onToast={onToast}

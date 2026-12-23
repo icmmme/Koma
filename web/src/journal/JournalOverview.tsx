@@ -1,7 +1,7 @@
 import { ArrowRight } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import type { DeviceStatusDto, HealthSummaryDto } from "../types/monitor";
-import { appBreakdown, appDisplayName, deviceDisplayName, durationLabel, isActivityDevice, journalEntries, measurementTime, usableSteps, type JournalBundle } from "./model";
+import { appDisplayName, deviceDisplayName, durationLabel, isActivityDevice, journalEntries, journalSelection, measurementTime, usableSteps, type JournalBundle } from "./model";
 import "./overview.css";
 
 const digits = new Intl.NumberFormat("zh-CN");
@@ -193,17 +193,19 @@ export function JournalOverview({
   onHealth: () => void;
   onData: () => void;
 }) {
-  const { day: selectedDay, overview, source } = bundle;
+  const { day: selectedDay, source } = bundle;
   const deviceFilter = useRef<HTMLSelectElement>(null);
-  const stats = overview.stats;
-  const activityDevices = overview.devices.filter(isActivityDevice);
+  const stats = selectedDay.stats;
+  const activityDevices = selectedDay.devices.filter(isActivityDevice);
   const onlineCount = activityDevices.filter((d) => d.online).length;
-  const selectableDevices = selectedDay.devices.filter(isActivityDevice);
-  const lanes = selectedDay.swimlanes.filter((lane) => isActivityDevice(lane) && (!deviceId || lane.device_id === deviceId));
-  const items = lanes.flatMap((lane) => lane.segments);
-  const entries = journalEntries(items, lanes).filter((entry) => entry.kind !== "idle");
+  const { entries, applications } = useMemo(() => {
+    const { lanes, items, breakdown } = journalSelection(selectedDay, deviceId, null);
+    return {
+      entries: journalEntries(items, lanes).filter(entry => entry.kind !== "idle"),
+      applications: breakdown.slice(0, previewLimit),
+    };
+  }, [selectedDay, deviceId]);
   const visibleEntries = entries.slice(0, previewLimit);
-  const applications = appBreakdown(items).slice(0, previewLimit);
   const history = stats.span_days > 0 ? slashDateNoPad(stats.first_date) : null;
   const local = source === "local";
   const storageValue = local ? (retentionDays > 0 ? `${retentionDays} 天` : "长期保留") : history ?? "—";
@@ -232,7 +234,7 @@ export function JournalOverview({
         </button>
       </section>
 
-      <DeviceCards devices={activityDevices} now={overview.generated_utc_ms}
+      <DeviceCards devices={activityDevices} now={selectedDay.generated_utc_ms}
         selectedId={deviceId} onSelect={(id) => {
           onDevice(id);
           deviceFilter.current?.focus();
@@ -251,7 +253,7 @@ export function JournalOverview({
               {dateControls}
               <select ref={deviceFilter} aria-label="筛选设备" value={deviceId} onChange={(event) => onDevice(event.target.value)}>
                 <option value="">全部设备</option>
-                {selectableDevices.map((device) => (
+                {activityDevices.map((device) => (
                   <option key={device.device_id} value={device.device_id}>
                     {deviceDisplayName(device.device_id, device.name)}
                   </option>

@@ -12,7 +12,6 @@
   --faint: #686458;
   --blue: #5e5c52;
   --sage: #5f8a67;
-  --teal: #5f8a67;
   --amber: #a47c64;
   --coral: #a47c64;
   --blue-tint: #efede6;
@@ -23,7 +22,6 @@
   --journal-lane: #c5c1b4;
   --journal-idle: #c2bfb5;
   --journal-active: #626354;
-  --journal-point: #955d42;
   --journal-serif: Georgia, "Noto Serif SC", "Songti SC", SimSun, serif;
   --journal-mono: "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
 }
@@ -138,7 +136,6 @@
   border-radius: 50%;
 }
 .journal-source[data-source="live"] i { background: var(--sage); }
-.journal-source[data-source="demo"] i { background: var(--journal-point); }
 .journal-head {
   display: flex;
   align-items: end;
@@ -311,7 +308,6 @@
 .journal-record-heading { min-width: 0; }
 .journal-record-heading p { color: var(--muted); font-size: 12px; margin-top: 5px; overflow-wrap: anywhere; }
 .journal-section-head button { flex-shrink: 0; }
-.journal-section-head > span { color: var(--muted); }
 .journal-record-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
 .journal-apps { padding: 18px 25px 0 0; }
 .journal-notes { border-left: 1px solid var(--border); padding: 18px 0 0 23px; }
@@ -465,7 +461,6 @@
 .journal-spark b { font-weight: 400; }
 .journal-health-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; padding: 11px 0; border-block: 1px solid var(--border); margin-top: 14px !important; }
 .journal-health-metrics dd { margin-top: 5px; font-weight: 650; overflow-wrap: anywhere; }
-.journal-health-metrics small { display: block; color: var(--muted); margin-top: 4px; }
 .journal-sleep { display: flex; gap: 8px; align-items: start; margin-top: 13px; }
 .journal-sleep div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; }
 .journal-sleep span { flex-basis: 100%; }
