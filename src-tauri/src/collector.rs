@@ -56,7 +56,12 @@ impl CollectorControl {
                         .map_err(|e| format!("无法启动窗口采集 {e}"))?;
                     let bridge = match browser_pairing_token() {
                         Ok(token) => {
-                            dg_runtime::start_ext_server(18765, token, tx.clone(), now_utc_and_mono)
+                            let port = if crate::development_root().is_some() {
+                                18768
+                            } else {
+                                18765
+                            };
+                            dg_runtime::start_ext_server(port, token, tx.clone(), now_utc_and_mono)
                                 .await
                         }
                         Err(err) => Err(err),

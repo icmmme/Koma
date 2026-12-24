@@ -1,7 +1,5 @@
-//! Tauri 2 Windows desktop shell for Koma.
-//!
-//! The main window shows Journal activity. The collector runs in the background
-//! and writes to SQLite independently of the window's visibility.
+//! The resident process owns the tray, recorder, SQLite and sync. Only its
+//! on-demand panel child creates a WebView.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
@@ -9,6 +7,7 @@
 mod cloud_sync;
 mod collector;
 mod journal;
+mod panel;
 mod settings;
 mod time;
 
@@ -27,7 +26,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
 use tracing::{info, warn};
 
@@ -116,7 +115,19 @@ fn browser_pairing_token() -> std::io::Result<String> {
     Ok(token)
 }
 
+// A debug build can run beside the installed recorder without sharing storage or ports.
+fn development_root() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("KOMA_DEV_DIR") {
+        return Some(PathBuf::from(path).join("DriftGuard"));
+    }
+    None
+}
+
 fn data_dir() -> PathBuf {
+    if let Some(root) = development_root() {
+        return root;
+    }
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         PathBuf::from(local_app_data).join("DriftGuard")
     } else {
@@ -146,30 +157,6 @@ fn purge_expired_history(
         .map_err(|e| format!("purge expired details: {e}"))
 }
 
-fn ensure_main_panel(app: &AppHandle) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window("main") {
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
-        return Ok(());
-    }
-
-    WebviewWindowBuilder::new(
-        app,
-        "main",
-        WebviewUrl::App("index.html?window=main".into()),
-    )
-    .title("Koma")
-    .decorations(false)
-    .shadow(true)
-    .inner_size(1140.0, 760.0)
-    .min_inner_size(840.0, 580.0)
-    .center()
-    .build()
-    .map_err(|e| format!("create main panel failed: {e}"))?;
-    Ok(())
-}
-
 fn cloud_credentials(
     state: &DesktopState,
 ) -> Result<(MutexGuard<'_, PrivacySettingsDto>, String, String), String> {
@@ -188,20 +175,14 @@ fn cloud_credentials(
     Ok((settings, url, token))
 }
 
-#[tauri::command]
-fn save_privacy_settings(
-    state: State<'_, DesktopState>,
-    partial: PrivacySettingsPatch,
-) -> Result<PrivacySettingsDto, String> {
-    update_privacy_settings(&state, partial)?;
-    Ok(state.current_settings())
-}
-
 fn update_privacy_settings(
     state: &DesktopState,
     partial: PrivacySettingsPatch,
 ) -> Result<(), String> {
     let startup_toggle = partial.launch_at_startup;
+    if startup_toggle.is_some() && development_root().is_some() {
+        return Err("隔离开发环境不能修改 Windows 启动项".into());
+    }
     let retention_to_purge = {
         let mut saved = state
             .settings
@@ -237,78 +218,7 @@ fn update_privacy_settings(
     Ok(())
 }
 
-#[tauri::command]
-fn open_data_folder(state: State<'_, DesktopState>) -> Result<(), String> {
-    let dir = state
-        .db_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| "data folder unavailable".to_string())?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("create data folder: {e}"))?;
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(dir)
-            .spawn()
-            .map_err(|e| format!("open data folder: {e}"))?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn trigger_cloud_sync_now(
-    state: State<'_, DesktopState>,
-) -> Result<cloud_sync::CloudSyncResultDto, String> {
-    cloud_sync::trigger_cloud_sync_now_inner(&state).await
-}
-
-#[tauri::command]
-async fn fetch_cloud_monitor_bundle(
-    state: State<'_, DesktopState>,
-    date: Option<String>,
-) -> Result<serde_json::Value, String> {
-    cloud_sync::fetch_cloud_monitor_bundle_inner(&state, date).await
-}
-
-#[tauri::command]
-async fn start_main_drag(app: AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.start_dragging();
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn minimize_main_panel(app: AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.minimize();
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn toggle_maximize_main_panel(app: AppHandle) -> Result<bool, String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let is_max = win.is_maximized().unwrap_or(false);
-        if is_max {
-            let _ = win.unmaximize();
-            return Ok(false);
-        }
-        let _ = win.maximize();
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-#[tauri::command]
-async fn hide_main_panel(app: AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[derive(Serialize)]
 struct UpdateInfoDto {
     available: bool,
     current_version: String,
@@ -317,12 +227,6 @@ struct UpdateInfoDto {
     date: Option<String>,
 }
 
-#[tauri::command]
-fn get_app_version(app: AppHandle) -> String {
-    app.package_info().version.to_string()
-}
-
-#[tauri::command]
 async fn check_for_update(app: AppHandle) -> Result<UpdateInfoDto, String> {
     let current_version = app.package_info().version.to_string();
     let updater = app
@@ -351,13 +255,17 @@ async fn check_for_update(app: AppHandle) -> Result<UpdateInfoDto, String> {
     }
 }
 
-#[tauri::command]
+fn shutdown(app: &AppHandle) {
+    app.state::<DesktopState>().collector.shutdown();
+    app.state::<panel::Panel>().stop();
+}
+
 async fn install_update(app: AppHandle) -> Result<bool, String> {
     let exit_handle = app.clone();
     let updater = app
         .updater_builder()
         .on_before_exit(move || {
-            exit_handle.state::<DesktopState>().collector.shutdown();
+            shutdown(&exit_handle);
             exit_handle.cleanup_before_exit();
         })
         .build()
@@ -375,30 +283,57 @@ async fn install_update(app: AppHandle) -> Result<bool, String> {
         .await
         .map_err(|e| format!("下载或安装更新失败: {e}"))?;
 
-    app.state::<DesktopState>().collector.shutdown();
+    shutdown(&app);
     app.restart();
 }
 
 fn main() {
-    let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter("info")
+        .try_init();
+    let mode = std::env::args_os().nth(1);
+    let context = tauri::generate_context!();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--panel")) {
+        panel::run(context);
+        return;
+    }
+    let background = mode.as_deref() == Some(std::ffi::OsStr::new("--background"));
+    run_recorder(context, background);
+}
 
-    // Single-instance guard: if Koma is already running, ask it to show/focus main window and exit.
-    let single_instance_listener = match TcpListener::bind("127.0.0.1:18766") {
-        Ok(listener) => Some(listener),
-        Err(_) => {
-            let _ = TcpStream::connect_timeout(
-                &"127.0.0.1:18766".parse().expect("valid loopback addr"),
-                Duration::from_millis(400),
-            );
+fn run_recorder(mut context: tauri::Context<tauri::Wry>, background: bool) {
+    // Keep the existing single-instance wake-up port. No data or commands travel here.
+    let port = if development_root().is_some() {
+        18767
+    } else {
+        18766
+    };
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = match TcpListener::bind(address) {
+        Ok(listener) => listener,
+        Err(err) => {
+            if !background {
+                if let Err(e) = TcpStream::connect_timeout(&address, Duration::from_millis(400)) {
+                    warn!(%err, %e, "cannot start or wake the recorder");
+                }
+            }
             return;
         }
     };
-
+    context.config_mut().app.windows.clear();
     let dir = data_dir();
     let db_path = dir.join("driftguard.db");
     let settings_path = dir.join("settings.json");
     let rules = RulesConfig::from_toml_str(DEFAULT_RULES_TOML).unwrap_or_default();
     let settings = load_settings_file(&settings_path);
+    // Upgrade an existing opt-in Run entry to the background-only command.
+    #[cfg(not(test))]
+    if !background && settings.launch_at_startup && development_root().is_none() {
+        if let Err(err) = settings::sync_launch_at_startup(true) {
+            warn!(%err, "failed to refresh login startup command");
+        }
+    }
 
     let mut collector_rules = rules.clone();
     collector_rules.blacklist = settings.blacklist();
@@ -434,34 +369,17 @@ fn main() {
     let res = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .manage(panel::Panel::default())
         .setup(move |app| {
             let handle = app.handle().clone();
-
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
-                let close_win = win.clone();
-                win.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = close_win.hide();
-                    }
-                });
-            }
-
-            if let Some(listener) = single_instance_listener {
-                let wake_handle = handle.clone();
-                std::thread::spawn(move || {
-                    for stream in listener.incoming().flatten() {
-                        drop(stream);
-                        let h = wake_handle.clone();
-                        let _ = wake_handle.run_on_main_thread(move || {
-                            let _ = ensure_main_panel(&h);
-                        });
-                    }
-                });
-            }
+            let wake = handle.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { break };
+                    drop(stream);
+                    panel::open(&wake);
+                }
+            });
 
             // Build system tray menu
             let i_main = MenuItem::with_id(app, "open_main", "打开主面板", true, None::<&str>)?;
@@ -475,14 +393,7 @@ fn main() {
                 .menu(&menu)
                 .tooltip("Koma — 每一帧专注，连成一天。")
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
-                    "open_main" => {
-                        let handle = app_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(err) = ensure_main_panel(&handle) {
-                                warn!(%err, "failed to open main panel from tray");
-                            }
-                        });
-                    }
+                    "open_main" => panel::open(app_handle),
                     "darkroom_15m" => {
                         let st = app_handle.state::<DesktopState>();
                         if let Some(deadline) = st.toggle_darkroom() {
@@ -503,9 +414,7 @@ fn main() {
                         ..
                     } = event
                     {
-                        if let Err(err) = ensure_main_panel(tray.app_handle()) {
-                            warn!(%err, "failed to open main panel from tray click");
-                        }
+                        panel::open(tray.app_handle());
                     }
                 });
 
@@ -532,31 +441,18 @@ fn main() {
 
             // Non-blocking background cloud heartbeat & activity sync (no-op unless enabled).
             cloud_sync::spawn_cloud_sync_worker(handle.clone());
-
-            info!("Koma desktop app initialized");
+            if !background {
+                panel::open(&handle);
+            }
+            info!("Koma recorder initialized");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            journal::get_journal_status,
-            journal::get_journal_day,
-            save_privacy_settings,
-            open_data_folder,
-            trigger_cloud_sync_now,
-            fetch_cloud_monitor_bundle,
-            start_main_drag,
-            minimize_main_panel,
-            toggle_maximize_main_panel,
-            hide_main_panel,
-            get_app_version,
-            check_for_update,
-            install_update,
-        ])
-        .build(tauri::generate_context!());
+        .build(context);
 
     match res {
         Ok(app) => app.run(|handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                handle.state::<DesktopState>().collector.shutdown();
+                shutdown(handle);
             }
         }),
         Err(err) => warn!(%err, "Koma desktop initialization failed"),

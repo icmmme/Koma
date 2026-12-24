@@ -4,13 +4,13 @@
 
 ## 窗口和前端入口
 
-[Tauri 配置](../src-tauri/tauri.conf.json) 定义无边框主窗口 `main`。[App.tsx](../web/src/App.tsx) 挂载 `JournalView`。关闭主窗口会将它隐藏，采集进程继续运行。托盘菜单提供「打开主面板」「仅计时 15 分钟」和「退出 Koma」。
+[Tauri 配置](../src-tauri/tauri.conf.json) 定义无边框主窗口 `main`。[App.tsx](../web/src/App.tsx) 挂载 `JournalView`。后台进程管理托盘、采集、存储、同步和更新。打开主面板时才创建界面进程，关闭窗口会结束界面进程。托盘菜单提供「打开主面板」「仅计时 15 分钟」和「退出 Koma」。退出 Koma 会停止采集并关闭面板。
 
 本机日视图直接读取活动片段。新数据库只初始化原始事件、活动片段、采集检查点和迁移版本表。升级时保留已有计划和 AI 归属数据，桌面端不再读取或上传这些字段。保留期到期后删除过期的原始事件，清除已完整过期的活动片段标题，保留时长。保留天数设为 0 可关闭自动清理。
 
 ## 数据契约
 
-维护命令时对照 [Rust 实现](../src-tauri/src/main.rs)、[数据调用](../web/src/api/bridge.ts)、[窗口和更新调用](../web/src/api/tauri.ts)、[本机日视图类型](../web/src/types/journal.ts) 和 [多端监测类型](../web/src/types/monitor.ts)。
+[界面进程](../src-tauri/src/panel.rs) 通过父子进程的匿名管道向后台请求数据，窗口操作在界面进程内完成。维护命令时对照 [数据调用](../web/src/api/bridge.ts)、[窗口和更新调用](../web/src/api/tauri.ts)、[本机日视图类型](../web/src/types/journal.ts) 和 [多端监测类型](../web/src/types/monitor.ts)。
 
 ### 本机日视图
 
@@ -35,7 +35,7 @@ Windows 客户端在页面可见期间每 30 秒刷新本机状态，页面恢�
 | **窗口控制** | `start_main_drag` | — | `void` | 触发主面板原生标题栏拖拽 |
 | | `minimize_main_panel` | — | `void` | 最小化主面板 |
 | | `toggle_maximize_main_panel` | — | `bool` | 切换主面板最大化并返回状态 |
-| | `hide_main_panel` | — | `void` | 隐藏主面板窗口 |
+| | `close_main_panel` | — | `void` | 结束面板进程，保留后台记录和同步 |
 | **版本更新** | `get_app_version` | — | `string` | 读取当前桌面端版本号 |
 | | `check_for_update` | — | `UpdateInfoDto` | 检查 GitHub Releases 更新 |
 | | `install_update` | — | `bool` | 下载并安装可用更新 |

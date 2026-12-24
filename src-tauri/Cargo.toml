@@ -16,7 +16,7 @@ dg-storage = { path = "../crates/dg-storage" }
 dg-win = { path = "../crates/dg-win" }
 reqwest.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-updater = "2"
 tokio.workspace = true

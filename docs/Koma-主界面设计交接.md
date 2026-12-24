@@ -11,7 +11,7 @@ Windows 客户端由 [App.tsx](../web/src/App.tsx) 管理侧栏、当前日期�
 | 我的设备 | 点击设备卡片在首页筛选，再次点击取消。「查看设备时间线」带着当前设备和日期打开时间线。 | [JournalOverview.tsx](../web/src/journal/JournalOverview.tsx) · [overview.css](../web/src/journal/overview.css) |
 | 时间线 | 点击设备或小时查看明细。可切换空闲记录、展开应用用时排行和导出 CSV。 | [JournalView.tsx](../web/src/journal/JournalView.tsx) · [journal.css](../web/src/journal/journal.css) |
 | 身体状态 | 汇总当日活动、睡眠和最近测量。分时步数图显示有记录的时段数，缺少采样时显示空状态。 | [JournalHealth.tsx](../web/src/journal/JournalHealth.tsx) |
-| 数据保存 | 展示记录范围和监测服务。Windows 端还可配置同步、隐私排除、开机自启和版本更新。 | [JournalDataPanel.tsx](../web/src/journal/JournalDataPanel.tsx) |
+| 数据保存 | 展示记录范围和监测服务。Windows 端还可配置同步、隐私排除、开机自启和版本更新。开启自启后，登录 Windows 时只运行后台采集。 | [JournalDataPanel.tsx](../web/src/journal/JournalDataPanel.tsx) |
 
 页面共用的纸页配色定义在 `journal.css` 的 `.journal-frame`。截图见 [我的设备](images/overview.png) 和 [时间线](images/timeline.png)。
 

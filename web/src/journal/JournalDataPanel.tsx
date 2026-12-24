@@ -306,7 +306,7 @@ export function JournalDataPanel({
               <div className="journal-setting-row">
                 <div className="journal-setting-info">
                   <div className="journal-setting-title">开机自动启动</div>
-                  <p>登录 Windows 时自动在后台开始记录</p>
+                  <p>登录 Windows 时仅启动后台采集。关闭面板后继续记录，可从托盘退出 Koma。</p>
                 </div>
                 <div className="journal-setting-ctrl">
                   <button

@@ -1,7 +1,6 @@
 use crate::{collector::CollectorStatus, time::midnight, DesktopState, PrivacySettingsDto};
 use chrono::{Local, NaiveDate, TimeZone};
 use serde::Serialize;
-use tauri::State;
 
 #[derive(Serialize)]
 pub(crate) struct JournalDay {
@@ -18,16 +17,11 @@ pub(crate) struct JournalStatus {
     settings: PrivacySettingsDto,
 }
 
-fn status(state: &DesktopState) -> JournalStatus {
+pub(crate) fn status(state: &DesktopState) -> JournalStatus {
     JournalStatus {
         collector: state.collector.status(),
         settings: state.current_settings(),
     }
-}
-
-#[tauri::command]
-pub(crate) fn get_journal_status(state: State<'_, DesktopState>) -> JournalStatus {
-    status(&state)
 }
 
 #[derive(Serialize)]
@@ -157,9 +151,8 @@ pub(crate) fn day(state: &DesktopState, date: NaiveDate) -> Result<JournalDay, S
     })
 }
 
-#[tauri::command]
 pub(crate) fn get_journal_day(
-    state: State<'_, DesktopState>,
+    state: &DesktopState,
     date: Option<String>,
 ) -> Result<JournalDay, String> {
     let date = match date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -167,7 +160,7 @@ pub(crate) fn get_journal_day(
         Some(raw) => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
             .map_err(|e| format!("invalid date '{raw}' (expected YYYY-MM-DD): {e}"))?,
     };
-    day(&state, date)
+    day(state, date)
 }
 
 #[cfg(test)]

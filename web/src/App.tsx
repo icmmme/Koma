@@ -133,7 +133,8 @@ export function App() {
               type="button"
               className="koma-win-btn close"
               aria-label="关闭主面板"
-              onClick={() => void desktopApi.hideMain()}
+              title="关闭面板，后台继续记录"
+              onClick={() => void desktopApi.closeMain()}
             >
               <X size={13} />
             </button>

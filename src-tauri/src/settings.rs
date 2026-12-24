@@ -141,7 +141,7 @@ impl PrivacySettingsDto {
     }
 }
 
-#[derive(Clone, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct PrivacySettingsPatch {
     pub cloud_sync_token: Option<String>,
     pub blacklist_processes: Option<Vec<String>>,
@@ -411,11 +411,14 @@ pub fn save_settings_file(path: &Path, settings: &PrivacySettingsDto) -> Result<
 pub fn sync_launch_at_startup(enabled: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        let mut reg = std::process::Command::new("reg.exe");
+        reg.creation_flags(0x08000000); // CREATE_NO_WINDOW
         const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         if enabled {
             let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-            let quoted = format!("\"{}\"", exe.display());
-            let status = std::process::Command::new("reg")
+            let quoted = format!("\"{}\" --background", exe.display());
+            let status = reg
                 .args([
                     "add", RUN_KEY, "/v", "Koma", "/t", "REG_SZ", "/d", &quoted, "/f",
                 ])
@@ -425,9 +428,7 @@ pub fn sync_launch_at_startup(enabled: bool) -> Result<(), String> {
                 return Err("failed to enable startup registry entry".to_string());
             }
         } else {
-            let _ = std::process::Command::new("reg")
-                .args(["delete", RUN_KEY, "/v", "Koma", "/f"])
-                .status();
+            let _ = reg.args(["delete", RUN_KEY, "/v", "Koma", "/f"]).status();
         }
         Ok(())
     }

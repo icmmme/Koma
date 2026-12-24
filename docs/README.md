@@ -9,7 +9,7 @@
 | 导航、日期与设备筛选 | [App.tsx](../web/src/App.tsx) 和 [JournalView.tsx](../web/src/journal/JournalView.tsx) |
 | Web 优先主入口与浏览器访问 | [hosted.tsx](../web/src/hosted.tsx) 和 [BrowserVisits.tsx](../web/src/journal/BrowserVisits.tsx) |
 | 应用排行、分时记录和身体状态 | [界面与数据来源](Koma-主界面设计交接.md) 和 [统计函数](../web/src/journal/model.ts) |
-| 桌面命令、托盘和更新 | [Rust 命令注册](../src-tauri/src/main.rs)、[前端调用](../web/src/api/tauri.ts) 和 [Tauri 配置](../src-tauri/tauri.conf.json) |
+| 桌面命令、托盘和更新 | [后台与托盘](../src-tauri/src/main.rs)、[面板和命令注册](../src-tauri/src/panel.rs)、[前端调用](../web/src/api/tauri.ts) 和 [Tauri 配置](../src-tauri/tauri.conf.json) |
 | Windows 采集和本机存储 | [窗口采集](../crates/dg-win/)、[运行时](../crates/dg-runtime/)、[业务逻辑](../crates/dg-core/)、[SQLite](../crates/dg-storage/) 和 [本机迁移](../migrations/) |
 | 浏览器同步状态机 | [browser_sync.rs](../src-tauri/src/browser_sync.rs) |
 | 自建后端与 MCP | [Collector](../server/collector.mjs)、[日视图和写入](../server/domain/)、[SQLite](../server/database.mjs)、[迁移](../server/migrations/)、[MCP 工具](../server/mcp-tools.mjs) 和 [部署与恢复](../server/README.md) |
@@ -32,6 +32,8 @@ cargo build -p driftguard-desktop --features custom-protocol
 ```
 
 调试本机日视图时运行 `pnpm.cmd --dir web run dev`，再从另一个终端运行 `cargo run -p driftguard-desktop`。本机记录需要 Tauri IPC。调试托管页面时使用 `pnpm.cmd --dir web run dev:web`，连接本地 Collector 并用只读密钥登录。
+
+同一可执行文件默认启动后台并打开面板，传入 `--background` 只启动后台。重复启动会复用后台，`--panel` 仅供后台创建子进程。调试版可以将 `KOMA_DEV_DIR` 设为独立的临时目录，使用其下的 `DriftGuard` 数据库、18767 唤起端口和 18768 扩展端口，与已安装的客户端隔离。此模式不修改 Windows 启动项。验证时检查关闭面板后仍有记录写入、托盘能重新打开面板、托盘退出后两个进程均结束。
 
 如果电脑只安装了 MinGW-w64，可用 `rustup override set stable-x86_64-pc-windows-gnu` 为本仓库选择已安装的 GNU 工具链，避免误用 Git 的 `link.exe`。运行 `rustup override unset` 可恢复默认工具链。发布构建仍使用 MSVC。
 
