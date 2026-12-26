@@ -156,12 +156,15 @@ function WebApp() {
 
   async function session(event?:FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    const token=event?String(new FormData(event.currentTarget).get("key")).trim():"";
+    const form=event?new FormData(event.currentTarget):null;
+    const token=String(form?.get("key")??"").trim();
     if(event&&!token)return;
-    if(event) event.currentTarget.reset();
+    const query=!form?"?logout=1":form.has("trusted")?"?trusted=1":"";
+    const input=event?.currentTarget.elements.namedItem("key");
+    if(input instanceof HTMLInputElement) input.value="";
     setBusy(true);
     try {
-      const res=await fetch("/v1/web/session"+(event?"":"?logout=1"),{
+      const res=await fetch("/v1/web/session"+query,{
         method:"POST",headers:event?{...headers,Authorization:"Bearer "+token}:headers,redirect:"error"
       });
       if(!res.ok){setError(res.status===401?"密钥无效，请使用 Koma 只读密钥。":"请求未完成，请稍后重试。");return;}
@@ -176,9 +179,11 @@ function WebApp() {
       <h1>查看我的记录</h1>
       <p>在同一天里回看设备活动、网站用时和身体状态。</p>
       <label>只读密钥<input name="key" type="password" required autoComplete="current-password" placeholder="输入 Koma 只读密钥"/></label>
+      <label className="web-trust"><input type="checkbox" name="trusted" autoComplete="off" aria-describedby="trust-help"/>信任此设备</label>
+      <small id="trust-help">默认登录 12 小时。勾选后可保持登录 30 天，使用时自动续期，最长 180 天。</small>
       {error&&<p role="alert">{error}</p>}
       <button disabled={busy}>进入 Koma <ArrowRight size={16}/></button>
-      <small>会话最长保留 12 小时，公用设备用完请退出。</small>
+      <small>公用设备请勿勾选，用完请退出。</small>
     </form>
   </main>;
   return <div className="journal-frame web-shell">

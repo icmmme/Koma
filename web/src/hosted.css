@@ -44,9 +44,12 @@
 .web-login form {width:min(100%,410px);padding:clamp(22px,5vw,38px);box-shadow:0 12px 50px #37362d0b}
 .web-login h1 {font-size:23px;margin:36px 0 8px}
 .web-login label {display:block;margin-top:26px;font-size:13px;font-weight:600}
-.web-login input,.web-login button {width:100%;border-radius:9px;font:inherit;min-height:44px}
-.web-login input {border:1px solid var(--border-strong);padding:10px 12px;margin:9px 0 12px;font-size:16px;font-weight:400}
-.web-login button {background:#385743;justify-content:center;gap:9px;color:white;border:0;margin:6px 0 18px}
+.web-login input[type=password],.web-login button {width:100%;border-radius:9px;font:inherit;min-height:44px}
+.web-login input[type=password] {border:1px solid var(--border-strong);padding:10px 12px;margin:9px 0 6px;font-size:16px;font-weight:400}
+.web-login .web-trust {display:flex;align-items:center;gap:8px;min-height:40px;margin:0;cursor:pointer}
+.web-trust input {margin:0;width:17px;height:17px;accent-color:#385743;cursor:pointer}
+.web-login #trust-help {display:block;margin-bottom:12px}
+.web-login button {background:#385743;justify-content:center;gap:9px;color:white;border:0;margin:6px 0 14px}
 .web-login form>small {font-size:12px}
 @media(max-width:830px){
   .web-bar>div {flex-wrap:wrap;padding:8px 0;gap:4px}

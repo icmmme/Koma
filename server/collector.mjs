@@ -5,7 +5,9 @@ import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createKomaMcpServer } from "./mcp-tools.mjs";
 import { ingestBrowser } from "./browser.mjs";
-import { timingSafeEqual, randomBytes } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { sameOriginWeb, webSessions } from "./web-sessions.mjs";
 import { monitorRoute } from "./domain/monitor.ts";
 import { DEFAULT_TIMEZONE as tz, isValidDateIso, resolveDateIso } from "./domain/tz.ts";
 import { dayHours } from "../shared/activity.mjs";
@@ -33,14 +35,8 @@ function authorized(req, token) {
   return expected.length === supplied.length && timingSafeEqual(expected, supplied);
 }
 
-// Read-only web sessions are short-lived, process-local and never valid for ingestion.
-const sessions = new Map();
-const sessionLifetime = 12 * 3600;
-const cookieName = "__Host-koma";
-function sessionId(req) {
-  if (req.headers["x-koma-web"] !== "1" || (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")) return "";
-  return req.headers.cookie?.split(/; */).find(x=>x.startsWith(cookieName+"="))?.slice(cookieName.length+1) || "";
-}
+const sessionPath = env.KOMA_DB_PATH === ":memory:" ? ":memory:" : env.KOMA_DB_PATH + ".sessions";
+const sessions = webSessions(new DatabaseSync(sessionPath), env.KOMA_READ_TOKEN);
 
 const readApi = createReadApi({
   sql,
@@ -80,23 +76,19 @@ async function handle(req,res) {
   if (req.method === "OPTIONS") return send(204,null);
   if (path === "/healthz") return send(200,{ok:true,service:"koma-collector"});
   if (path === "/api/public/geo") return send(200,{timezone:tz,label:"Asia / Shanghai"});
-  const session = sessionId(req);
   if (path === "/v1/web/session" && req.method === "POST") {
-    if (req.headers["x-koma-web"] !== "1" || (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin"))
-      return send(403,{error:"Same-origin only"});
-    const signOut = q.get("logout")==="1";
-    if (!signOut && !authorized(req,env.KOMA_READ_TOKEN)) return send(401,{error:"Read key required"});
-    sessions.delete(session);
-    for (const [id,until] of sessions) if (until<=Date.now()) sessions.delete(id);
-    if (sessions.size>=64 && !signOut) return send(429,{error:"Too many sessions"});
-    const id = signOut ? "" : randomBytes(32).toString("base64url");
-    if (id) sessions.set(id,Date.now()+sessionLifetime*1000);
-    res.setHeader("Set-Cookie",cookieName+"="+id+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+(id ? sessionLifetime : 0));
+    if (!sameOriginWeb(req)) return send(403,{error:"Same-origin only"});
+    if (q.get("logout") === "1") {
+      sessions.logout(req, res);
+    } else {
+      if (!authorized(req, env.KOMA_READ_TOKEN)) return send(401,{error:"Read key required"});
+      if (!sessions.login(req, res, q.get("trusted") === "1")) return send(429,{error:"Too many sessions"});
+    }
     return send(200,{ok:true});
   }
   const route = monitorRoute(path);
   const webRead = req.method==="GET" && (path === "/v1/diagnostics" || route?.mode === "private")
-    && (sessions.get(session) ?? 0)>Date.now();
+    && sessions.allowRead(req, res);
   const write = req.method === "POST";
   const admin = authorized(req,env.KOMA_INGEST_TOKEN);
   if (req.method === "GET" && path === "/v1/diagnostics") {

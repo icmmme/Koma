@@ -6,7 +6,9 @@ Node Collector 是自建服务入口，使用 Node.js 24 自带的 SQLite。业�
 
 客户端功能优先在 [web/src/hosted.tsx](../web/src/hosted.tsx) 和 [BrowserVisits.tsx](../web/src/journal/BrowserVisits.tsx) 等共享 journal 组件中实现。使用 `pnpm.cmd --dir web run dev:web` 开发，使用 `pnpm.cmd --dir web run build:web` 生成 `web/dist-web`。桌面版保留原有构建入口。
 
-网页只使用同源 API。只读密钥仅在登录时通过 `Authorization` 发送，浏览器使用安全的 HttpOnly、SameSite=Strict 会话 Cookie。会话最多 12 小时，仅允许读取日视图、概览和同步状态。构建完成后可运行 `node server/check-web.mjs`。
+网页只使用同源 API。只读密钥仅在登录时通过 `Authorization` 发送，浏览器使用 Secure、HttpOnly、SameSite=Strict 会话 Cookie。普通登录固定 12 小时。勾选「信任此设备」后，登录有效期为 30 天，读取私密日视图、概览或同步状态时每 24 小时最多续期一次，首次登录满 180 天须重新认证。两类会话均不能用于上报或 MCP。构建完成后可运行 `node server/check-web.mjs`。
+
+登录状态单独保存在 `KOMA_DB_PATH` 旁的 `.sessions` SQLite 文件中，例如 `collector.db.sessions`。其中仅保存会话令牌摘要、密钥标记和期限。服务重启保留未过期会话。主动退出立即撤销当前会话，更换或移除 `KOMA_READ_TOKEN` 并重启 Collector 后撤销所有旧会话。活动库的备份和恢复不包含登录状态，请勿复制会话文件到其他环境。
 
 `GET /api/private/journal` 和 `GET /api/public/journal` 接受 `date` 和可选的 `device_id`。响应包含 `stats`、`activity_stats`、`app_breakdown`、`swimlanes` 和 `health`，私有日视图还提供位置和网站时段。旧客户端仍可访问 `overview` 和 `day`，按小时拆分的 `hourly_activities` 只在旧 `day` 中返回。升级时先部署 Collector，再更新托管页面，确保只读会话允许访问新接口。
 
@@ -45,7 +47,7 @@ node server/dist/collector.mjs prune-events 30 --apply
 
 1. 将 `koma-backup.py` 和 `recovery.py` 放在 `/opt/koma/server/`，部署 [备份服务](koma-backup.service) 和 [定时器](koma-backup.timer)，执行 `systemctl daemon-reload` 和 `systemctl enable --now koma-backup.timer`。已有定时器执行 `systemctl restart koma-backup.timer` 以启用整点调度。两个服务共用 `/etc/koma/collector.env`，默认写入 `/var/lib/koma`。备份目录只供定时快照使用。恢复目标的父目录要已存在并支持硬链接。
 2. 升级前运行 `systemctl start koma-backup.service`，确认成功后将本次快照单独保存到轮转目录之外。用下面的恢复命令生成一个全新数据库，核对最新日期、设备与网站记录。备份和恢复均校验 SQLite 完整性。恢复目标不得是 `KOMA_DB_PATH`、已有文件或存在 SQLite 边车文件的路径。
-3. 保留旧程序及快照。替换 Collector 并重启，检查 `/healthz`、私有日视图、旧客户端的 `day` 和 `overview`，再部署 Web 和客户端。现有 Node 库启动时会补齐表和索引，早期计划列原样保留。新库不建计划列，旧版程序回滚时需使用匹配的旧库。服务重启后 Web 需要重新登录。
+3. 保留旧程序及快照。替换 Collector 并重启，检查 `/healthz`、私有日视图、旧客户端的 `day` 和 `overview`，再部署 Web 和客户端。现有 Node 库启动时会补齐表和索引，早期计划列原样保留。新库不建计划列，旧版程序回滚时需使用匹配的旧库。从内存会话版本首次升级后，Web 需要重新登录一次。
 4. 若要切回快照，暂停上报，停止 Collector 和备份定时器并等待正在进行的备份结束。保留原库和对应的 `-wal`、`-shm`，将 Collector 和备份服务的 `KOMA_DB_PATH` 一起切到已恢复的新路径，再启动、核对并恢复上报。快照之后的写入只存在于原库，切换前应先核对差异。
 
 ```sh
